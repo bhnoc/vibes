@@ -39,12 +39,21 @@ export interface PhysicsSettings {
 }
 
 const defaultPhysics = {
-  connectionPullStrength: 1.45,
+  connectionPullStrength: 5.32,
   collisionRepulsion: 0.35,
-  damping: 0.35,            // strong decay so the layout settles instead of oscillating
-  connectionLifetime: 5000,
-  nodeLifetime: 15000,
-  nodeSpacing: 75,
+  damping: 0.43,            // strong decay so the layout settles instead of oscillating
+  // Lifetimes must exceed the upstream refresh period, or the graph evicts every
+  // element before its next update can arrive and drains to empty each cycle.
+  // Measured on noc.hope.net 2026-08-16: bursts arrive with a start-to-start
+  // period of 20-23s (8-9s of total silence between them). addFlowBatch culls at
+  // lifetime+2000, so the old 10000/20000 gave a 12s connection window and a 22s
+  // node window against a 23s worst-case period — connections were guaranteed to
+  // die ~9s before every refresh and nodes ran at a -1s margin, emptying the
+  // graph and flipping the status bar to "WAITING" between bursts.
+  // 45s/90s hold roughly 2 and 4 refresh periods respectively.
+  connectionLifetime: 45000,
+  nodeLifetime: 90000,
+  nodeSpacing: 250,
   driftAwayStrength: 2.4,
   centerPullStrength: 0.002, // weak territorial bias toward each node's subnet home
   springRestLength: 70,
@@ -53,7 +62,7 @@ const defaultPhysics = {
 }
 
 // Increment to force-reset / migrate localStorage when settings shape changes
-const PHYSICS_VERSION = 27;
+const PHYSICS_VERSION = 31;
 
 export const usePhysicsStore = create<PhysicsSettings>()(
   persist(
@@ -98,6 +107,14 @@ export const usePhysicsStore = create<PhysicsSettings>()(
           return {
             ...defaultPhysics,
             ...rest,
+            // Force-adopt the corrected lifetimes. `...rest` would otherwise carry
+            // a persisted 10000/20000 forward, which is shorter than the upstream
+            // 20-23s refresh period and drains the graph to empty between bursts
+            // (see the note on defaultPhysics). Anyone who has genuinely tuned
+            // these can re-tune; silently keeping a value that guarantees a blank
+            // display is the worse default.
+            connectionLifetime: defaultPhysics.connectionLifetime,
+            nodeLifetime: defaultPhysics.nodeLifetime,
             nodeSizingIntensity: boolOrNumToIntensity(
               prev.nodeSizingIntensity ?? nodeSizeIntensity ?? klipperSizingIntensity ?? klipperThroughputSizing,
               1,

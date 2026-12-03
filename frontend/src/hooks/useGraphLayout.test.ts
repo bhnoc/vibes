@@ -1,4 +1,14 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
+
+vi.mock('react', async () => {
+  const react = await vi.importActual<typeof import('react')>('react');
+  return {
+    ...react,
+    useCallback: (callback: unknown) => callback,
+    useEffect: () => undefined,
+    useRef: <T,>(initialValue: T) => ({ current: initialValue }),
+  };
+});
 
 beforeAll(() => {
   Object.defineProperty(globalThis, 'window', {
@@ -72,5 +82,67 @@ describe('useGraphLayout - Net-new Layout & Dock Capabilities', () => {
       expect(isInteresting(100, false, false)).toBe(true);
     });
   });
-});
 
+  describe('filtered node admission', () => {
+    it('admits selected nodes without retained edges up to maxNodes', async () => {
+      const [{ useGraphLayout }, { classifyNetworkName }, { useNetworkStore }, { useNetworkFilterStore }, { useSettingsStore }] = await Promise.all([
+        import('./useGraphLayout'),
+        import('../network/networkIdentity'),
+        import('../stores/networkStore'),
+        import('../stores/networkFilterStore'),
+        import('../stores/settingsStore'),
+      ]);
+      const now = Date.now();
+      const teamIdentity = classifyNetworkName('team-7-lan');
+      const hiddenIdentity = classifyNetworkName('competition-core');
+      useNetworkStore.setState({
+        nodes: [
+          { id: '10.7.0.1', lastActive: now, ports: new Set(), networkIdentity: teamIdentity },
+          { id: '10.7.0.2', lastActive: now, ports: new Set(), networkIdentity: teamIdentity },
+          { id: '10.7.0.3', lastActive: now, ports: new Set(), networkIdentity: teamIdentity },
+          { id: '172.16.0.1', lastActive: now, ports: new Set(), networkIdentity: hiddenIdentity },
+        ],
+        connections: [
+          { id: 'cross-a', source: '10.7.0.1', target: '172.16.0.1', lastActive: now },
+          { id: 'cross-b', source: '10.7.0.2', target: '172.16.0.1', lastActive: now },
+        ],
+      });
+      useNetworkFilterStore.setState({ teamNumbers: [7], infrastructureOnly: false });
+      useSettingsStore.setState({ maxNodes: 2 });
+
+      const layout = useGraphLayout();
+      layout.tick(100);
+      layout.tick(200);
+
+      expect(Array.from(layout.layoutNodes.current.keys())).toEqual(['10.7.0.1', '10.7.0.2']);
+      expect(layout.layoutEdges.current).toEqual([]);
+    });
+
+    it('keeps unfiltered isolated nodes edge-driven', async () => {
+      const [{ useGraphLayout }, { classifyNetworkName }, { useNetworkStore }, { useNetworkFilterStore }, { useSettingsStore }] = await Promise.all([
+        import('./useGraphLayout'),
+        import('../network/networkIdentity'),
+        import('../stores/networkStore'),
+        import('../stores/networkFilterStore'),
+        import('../stores/settingsStore'),
+      ]);
+      useNetworkStore.setState({
+        nodes: [{
+          id: '10.8.0.1',
+          lastActive: Date.now(),
+          ports: new Set(),
+          networkIdentity: classifyNetworkName('team-8-lan'),
+        }],
+        connections: [],
+      });
+      useNetworkFilterStore.setState({ teamNumbers: [], infrastructureOnly: false });
+      useSettingsStore.setState({ maxNodes: 2 });
+
+      const layout = useGraphLayout();
+      layout.tick(100);
+      layout.tick(200);
+
+      expect(layout.layoutNodes.current.size).toBe(0);
+    });
+  });
+});

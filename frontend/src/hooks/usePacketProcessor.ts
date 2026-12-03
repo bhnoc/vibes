@@ -2,6 +2,12 @@ import { useEffect, useRef } from 'react';
 import { usePacketStore } from '../stores/packetStore';
 import { useNetworkStore, Node } from '../stores/networkStore';
 import { logger } from '../utils/logger';
+import { classifyNetworkName, networkIdentityColor } from '../network/networkIdentity';
+import { canonicalizePacketFlow, mergeEndpointNetwork } from './packetFlow';
+import { getInitialNodePosition } from './initialNodePosition';
+import { spawnProjectile } from '../components/CanvasNetworkRenderer';
+import { serviceToCoreShape, durationToTravelTime, packetService } from '../components/projectiles';
+import { useThemeStore } from '../stores/themeStore';
 
 // A real dotted-quad IPv4 address (each octet 0-255). Rejects "<nil>", "",
 // IPv6, and any Layer-2 / malformed identifier so no blank nodes are created.
@@ -13,48 +19,6 @@ const isIPv4 = (s: string | undefined): boolean => {
     const n = Number(o);
     return n >= 0 && n <= 255;
   });
-};
-
-// Generate a stable spawn position from an IP address.
-// Uses IP structure to cluster addresses by subnet — 192.168.x in one region,
-// 10.x in another, etc. Physics will refine positions after spawn.
-const generatePosition = (ip: string): { x: number, y: number } => {
-  const parts = ip.split('.');
-
-  if (parts.length === 4) {
-    const [a, b, c, d] = parts.map(Number);
-
-    let regionX = 600;
-    let regionY = 400;
-
-    if (a === 192 && b === 168) {
-      regionX = 200; regionY = 150;
-    } else if (a === 10) {
-      regionX = 500; regionY = 300;
-    } else if (a === 172) {
-      regionX = 800; regionY = 200;
-    } else if (a === 8 || a === 1) {
-      regionX = 350; regionY = 450;
-    } else {
-      regionX = 100 + (a % 20) * 50;
-      regionY = 400 + (a % 10) * 40;
-    }
-
-    const x = regionX + (c * 2) + (d % 50) - 25;
-    const y = regionY + (d * 1.5) + (c % 40) - 20;
-    return { x: Math.max(50, Math.min(1400, x)), y: Math.max(50, Math.min(800, y)) };
-  }
-
-  // Non-IP: hash-based position
-  let hash = 0;
-  for (let i = 0; i < ip.length; i++) {
-    hash = ((hash << 5) - hash) + ip.charCodeAt(i);
-    hash = hash & hash;
-  }
-  return {
-    x: 200 + (Math.abs(hash) % 800),
-    y: 150 + (Math.abs(hash >> 8) % 500),
-  };
 };
 
 function getPacketColor(src: string, dst: string, protocol?: string): string {
@@ -91,6 +55,12 @@ interface FlowEntry {
   packetSource?: string;
   packetCount: number;
   byteCount: number;
+  /** Allow-listed syslog fields from the newest packet in this flow window. */
+  detail?: Record<string, string>;
+  /** Timestamp of the packet `detail` came from. */
+  detailAt?: number;
+  srcNetwork?: string;
+  dstNetwork?: string;
 }
 
 function getConversationKey(src: string, dst: string): string {
@@ -133,7 +103,8 @@ export const usePacketProcessor = () => {
       // frames that slipped through as "<nil>" or blank never become nodes).
       if (!isIPv4(packet.src) || !isIPv4(packet.dst)) return;
 
-      const key = getConversationKey(packet.src, packet.dst);
+      const endpoints = canonicalizePacketFlow(packet);
+      const key = getConversationKey(endpoints.src.ip, endpoints.dst.ip);
       const existing = flowBuffer.current.get(key);
       if (existing) {
         existing.lastActive = now;
@@ -142,11 +113,18 @@ export const usePacketProcessor = () => {
         if (packet.protocol) existing.protocol = packet.protocol;
         if (packet.src_port) existing.srcPort = packet.src_port;
         if (packet.dst_port) existing.dstPort = packet.dst_port;
+        existing.srcNetwork = mergeEndpointNetwork(existing.srcNetwork, endpoints.src.networkName);
+        existing.dstNetwork = mergeEndpointNetwork(existing.dstNetwork, endpoints.dst.networkName);
+        // Keep the newest record's detail. Packets are drained in seq order, so a
+        // later packet in the same flush window is the more recent log record.
+        if (packet.detail) {
+          existing.detail = packet.detail;
+          existing.detailAt = packet.timestamp;
+        }
       } else {
-        const sourceFirst = packet.src < packet.dst;
         flowBuffer.current.set(key, {
-          src: sourceFirst ? packet.src : packet.dst,
-          dst: sourceFirst ? packet.dst : packet.src,
+          src: endpoints.src.ip,
+          dst: endpoints.dst.ip,
           protocol: packet.protocol,
           srcPort: packet.src_port,
           dstPort: packet.dst_port,
@@ -154,6 +132,44 @@ export const usePacketProcessor = () => {
           packetSource: packet.source,
           packetCount: 1,
           byteCount: packet.size || 0,
+          detail: packet.detail,
+          detailAt: packet.detail ? packet.timestamp : undefined,
+          srcNetwork: endpoints.src.networkName,
+          dstNetwork: endpoints.dst.networkName,
+        });
+      }
+
+      // Event-driven projectile spawn: one projectile per received connection record,
+      // flying from raw source (orig) to raw destination (resp).
+      const rawSrc = packet.src;
+      const rawDst = packet.dst;
+      if (rawSrc && rawDst) {
+        const edgeKey = rawSrc < rawDst ? `${rawSrc}<->${rawDst}` : `${rawDst}<->${rawSrc}`;
+        const service = packetService(packet.detail?.service, packet.src_port, packet.dst_port, packet.protocol);
+        const shape = serviceToCoreShape(service);
+        const durationSec = packet.detail?.duration ? Number(packet.detail.duration) : undefined;
+        const travelTime = durationToTravelTime(durationSec);
+
+        // Hue from the originating network classifier
+        const srcNet = classifyNetworkName(packet.srcNetwork);
+        const theme = useThemeStore.getState().theme;
+        const color = networkIdentityColor(srcNet, theme);
+
+        const origBytes = packet.detail?.sentbyte ? Number(packet.detail.sentbyte) : (packet.size ? packet.size / 2 : 50);
+        const respBytes = packet.detail?.rcvdbyte ? Number(packet.detail.rcvdbyte) : (packet.size ? packet.size / 2 : 50);
+
+        spawnProjectile({
+          id: `${packet.id ?? Math.random()}-proj`,
+          edgeKey,
+          sourceId: rawSrc,
+          targetId: rawDst,
+          color,
+          shape,
+          radius: 4,
+          duration: travelTime,
+          startTime: performance.now(),
+          origBytes: isNaN(origBytes) ? 50 : origBytes,
+          respBytes: isNaN(respBytes) ? 50 : respBytes,
         });
       }
     });
@@ -181,8 +197,8 @@ export const usePacketProcessor = () => {
 
         if ((isNewSrc || isNewDst) && newFlowCount >= MAX_NEW_FLOWS_PER_FLUSH) return;
 
-        const srcPos = generatePosition(flow.src);
-        const dstPos = generatePosition(flow.dst);
+        const srcPos = getInitialNodePosition(flow.src);
+        const dstPos = getInitialNodePosition(flow.dst);
 
         batch.push({
           src: {
@@ -191,6 +207,12 @@ export const usePacketProcessor = () => {
             size: 10, lastActive: flow.lastActive,
             packetSource: flow.packetSource,
             ports: new Set(flow.srcPort ? [flow.srcPort] : []),
+            // Each endpoint records the other as its peer, so the inspector can
+            // say "this node is here because of a flow with <peer>".
+            detail: flow.detail,
+            detailAt: flow.detailAt,
+            detailPeer: flow.dst,
+            networkIdentity: classifyNetworkName(flow.srcNetwork),
           } as Node,
           dst: {
             id: flow.dst, label: flow.dst,
@@ -198,6 +220,10 @@ export const usePacketProcessor = () => {
             size: 10, lastActive: flow.lastActive,
             packetSource: flow.packetSource,
             ports: new Set(flow.dstPort ? [flow.dstPort] : []),
+            detail: flow.detail,
+            detailAt: flow.detailAt,
+            detailPeer: flow.src,
+            networkIdentity: classifyNetworkName(flow.dstNetwork),
           } as Node,
           conn: {
             id: getConversationKey(flow.src, flow.dst),

@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -50,5 +51,48 @@ func TestPacket_ToJSON(t *testing.T) {
 	}
 	if len(data) == 0 {
 		t.Error("ToJSON() returned empty data")
+	}
+}
+
+func TestPacket_ToJSON_includesOptionalNetworkFields(t *testing.T) {
+	// Given
+	packet := Packet{SrcNetwork: "NCAE Users", DstNetwork: "Internet"}
+
+	// When
+	data, err := packet.ToJSON()
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	// Then
+	if string(fields["srcNetwork"]) != `"NCAE Users"` || string(fields["dstNetwork"]) != `"Internet"` {
+		t.Fatalf("network JSON fields = %s / %s", fields["srcNetwork"], fields["dstNetwork"])
+	}
+}
+
+func TestPacket_ToJSON_omitsEmptyNetworkFields(t *testing.T) {
+	// Given
+	packet := Packet{}
+
+	// When
+	data, err := packet.ToJSON()
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	// Then
+	if _, ok := fields["srcNetwork"]; ok {
+		t.Fatalf("srcNetwork present in %s", data)
+	}
+	if _, ok := fields["dstNetwork"]; ok {
+		t.Fatalf("dstNetwork present in %s", data)
 	}
 }

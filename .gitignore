@@ -266,3 +266,18 @@ apex-storage-design/
 
 # Superpowers skill scratch (brainstorm visual companion, SDD ledgers)
 .superpowers/
+
+### Local AI / search index caches — large, binary, machine-local, rebuildable.
+### These get written into the workspace ROOT by tools you run by hand, so they
+### arrive untracked and unignored and one `git add -A` puts them in a commit.
+### zvec-grep's is ~7 MB of vectors per workspace (rebuild: `zg index`).
+.zvec-grep/
+.vectors/
+.embeddings/
+*.faiss
+*.usearch
+
+# Event-specific deployment notes and findings: real infrastructure IDs, IPs and
+# attendee/competitor data. Kept locally, never committed.
+/deploy_notes/
+/findings/

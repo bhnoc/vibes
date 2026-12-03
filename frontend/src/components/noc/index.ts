@@ -3,4 +3,7 @@ export * from './SeverityBadge';
 export * from './StatTile';
 export * from './NocHeader';
 export * from './NocStatusBar';
+export * from './NodeInspector';
 export * from './PerformanceTestWindow';
+export * from './ReplayBanner';
+export * from './ReplayPicker';

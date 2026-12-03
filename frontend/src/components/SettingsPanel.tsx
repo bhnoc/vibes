@@ -1,52 +1,65 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNetworkStore } from '../stores/networkStore';
-import { useSettingsStore } from '../stores/settingsStore';
+import { MAX_BRAND_NAME_LENGTH, useSettingsStore } from '../stores/settingsStore';
 import { useThemeStore, THEMES } from '../stores/themeStore';
 import { FiWifi, FiSliders } from 'react-icons/fi';
 import { PhysicsPanel } from './PhysicsPanel';
+import { describeCaptureSource } from '../utils/captureSource';
 
 type Tab = 'network' | 'physics';
 
 const WifiIcon = FiWifi as React.ElementType;
 const SlidersIcon = FiSliders as React.ElementType;
 
+export type NetFlowHostAddress = {
+  ip: string;
+  interface: string;
+  family: string;
+};
+
+export type NetFlowListenerStatus = {
+  state: string;
+  bind_ip: string;
+  port: number;
+  listen_addr: string;
+  templates: number;
+  datagrams_ok: number;
+  datagrams_bad: number;
+  flows_ok: number;
+  last_error?: string;
+  last_packet_at?: string;
+  subscribers: number;
+};
+
 export const SettingsPanel: React.FC<{
-  captureMode: 'simulated' | 'real' | 'zeek' | 'waiting';
-  onCaptureModeChange: (mode: 'simulated' | 'real' | 'zeek') => void;
-  interfaces: Array<{ name: string; description: string }>;
-  selectedInterface: string;
-  onInterfaceSelect: (iface: string) => void;
-  zeekTcpAddr: string;
-  onZeekTcpAddrChange: (addr: string) => void;
-  /** Current frontend WebSocket URL (updates when mode / Zeek address changes). */
-  wsPreviewUrl: string | null;
+  brandName: string;
+  serverBrandName: string;
+  /** The capture mode the server announced over the WebSocket. */
+  serverCaptureMode: string | null;
   onMinimize: () => void;
-}> = ({ 
-  captureMode, 
-  onCaptureModeChange, 
-  interfaces, 
-  selectedInterface, 
-  onInterfaceSelect,
-  zeekTcpAddr,
-  onZeekTcpAddrChange,
-  wsPreviewUrl,
+}> = ({
+  brandName,
+  serverBrandName,
+  serverCaptureMode,
   onMinimize
 }) => {
   const [activeTab, setActiveTab] = useState<Tab>('network');
-  const [ifaceOpen, setIfaceOpen] = useState(false);
-  const ifaceRef = useRef<HTMLDivElement>(null);
+  const captureSource = describeCaptureSource(serverCaptureMode);
   const { clearNetwork } = useNetworkStore();
-  const { maxNodes, setMaxNodes, maxConnectionsPerNode, setMaxConnectionsPerNode } = useSettingsStore();
+  const {
+    maxNodes,
+    setMaxNodes,
+    maxConnectionsPerNode,
+    setMaxConnectionsPerNode,
+    brandNameOverride,
+    setBrandNameOverride,
+    resetBrandNameOverride,
+    pulsesEnabled,
+    setPulsesEnabled,
+    linesEnabled,
+    setLinesEnabled,
+  } = useSettingsStore();
   const { themeKey, setTheme } = useThemeStore();
-
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (ifaceRef.current && !ifaceRef.current.contains(e.target as Node)) setIfaceOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
 
   const [position, setPosition] = useState({ x: typeof window !== 'undefined' ? window.innerWidth - 380 : 800, y: 68 });
   const [isDragging, setIsDragging] = useState(false);
@@ -162,123 +175,75 @@ export const SettingsPanel: React.FC<{
               ))}
             </div>
 
-            <h3>Capture Mode</h3>
-            <div className="button-group">
-              <button
-                className={captureMode === 'simulated' ? 'active' : ''}
-                onClick={() => onCaptureModeChange('simulated')}
+            <div style={{ marginTop: 'var(--spacing-5)' }}>
+              <h3>Branding</h3>
+              <label htmlFor="site-name">Site name</label>
+              <input
+                id="site-name"
+                type="text"
+                value={brandNameOverride}
+                placeholder={serverBrandName}
+                maxLength={MAX_BRAND_NAME_LENGTH}
+                onChange={event => setBrandNameOverride(event.target.value)}
+                aria-describedby="site-name-context"
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  marginTop: 'var(--spacing-2)',
+                  padding: 'var(--spacing-2) var(--spacing-3)',
+                  background: 'var(--card)',
+                  border: 'var(--border-control)',
+                  borderRadius: 'var(--radius-md)',
+                  color: 'var(--text-hi)',
+                  font: 'var(--type-data-sm)',
+                }}
+              />
+              <div
+                id="site-name-context"
+                style={{
+                  marginTop: 'var(--spacing-2)',
+                  color: 'var(--text-faint)',
+                  font: 'var(--type-data-sm)',
+                  lineHeight: 1.5,
+                }}
               >
-                Simulated
-              </button>
+                Effective: {brandName}. Server default: {serverBrandName}.
+              </div>
               <button
-                className={captureMode === 'real' ? 'active' : ''}
-                onClick={() => onCaptureModeChange('real')}
+                type="button"
+                className="minimize-btn"
+                disabled={brandNameOverride === ''}
+                onClick={resetBrandNameOverride}
+                style={{
+                  marginTop: 'var(--spacing-2)',
+                  opacity: brandNameOverride === '' ? 0.5 : 1,
+                  cursor: brandNameOverride === '' ? 'default' : 'pointer',
+                }}
               >
-                Real
-              </button>
-              <button
-                className={captureMode === 'zeek' ? 'active' : ''}
-                onClick={() => onCaptureModeChange('zeek')}
-                title="Zeek conn.log as NDJSON over TCP"
-              >
-                Zeek (TCP)
+                Reset to server default
               </button>
             </div>
 
-            {captureMode === 'zeek' && (
-              <div style={{ marginTop: '16px' }}>
-                <h3>Zeek ingest address</h3>
-                <p style={{ fontSize: '11px', opacity: 0.8, marginBottom: '8px', color: 'var(--text-muted)' }}>
-                  Backend listens here; stream conn JSON lines (e.g. from zeek-cut | your forwarder).
-                </p>
-                <input
-                  type="text"
-                  value={zeekTcpAddr}
-                  onChange={(e) => onZeekTcpAddrChange(e.target.value)}
-                  placeholder=":4777"
-                  style={{
-                    width: '100%',
-                    padding: '8px 10px',
-                    background: 'var(--card, #141414)',
-                    border: 'var(--border-control, 1px solid rgba(255, 255, 255, 0.15))',
-                    borderRadius: 'var(--radius-sm, 6px)',
-                    color: 'var(--text-hi, #fff)',
-                    font: 'var(--type-mono)',
-                  }}
-                />
-              </div>
-            )}
+            {/* Capture-source selection is intentionally NOT exposed.
+              *
+              * This is a PUBLIC, unauthenticated deployment. Letting a viewer pick
+              * `real` (live NIC capture) would stream this host's own traffic -
+              * private IPs and internal VPC flows - to anonymous visitors, and
+              * `zeek`/`netflow` would make the server bind listening ports. The
+              * source is fixed server-side by the operator's flags.
+              *
+              * NOTE: removing these controls is a UX measure, not a security
+              * control - it removes discoverability and prevents accidental
+              * clicks, but anyone can craft a WebSocket URL by hand. The real
+              * enforcement is the backend's -lockdown-capture-sources flag plus
+              * the reverse-proxy allow-list.
+              */}
+            <h3>Capture Source</h3>
+            <p style={{ fontSize: '12px', margin: '4px 0 2px' }}>{captureSource.label}</p>
+            <p style={{ fontSize: '11px', opacity: 0.8, color: 'var(--text-muted)' }}>
+              {captureSource.detail} Set on the server; viewers cannot change it.
+            </p>
 
-            {captureMode === 'real' && (
-              <div className="interface-select" style={{ marginTop: '16px' }}>
-                <h3>Network Interface</h3>
-                <div ref={ifaceRef} style={{ position: 'relative' }}>
-                  <button
-                    onClick={() => setIfaceOpen(v => !v)}
-                    style={{
-                      width: '100%',
-                      background: 'var(--card, #141414)',
-                      border: 'var(--border-control, 1px solid rgba(255, 255, 255, 0.15))',
-                      borderRadius: 'var(--radius-md, 8px)',
-                      color: 'var(--text-hi, #fff)',
-                      padding: '8px 12px',
-                      font: 'var(--type-ui)',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {selectedInterface
-                        ? (interfaces.find(i => i.name === selectedInterface)?.description || selectedInterface)
-                        : 'Select Interface'}
-                    </span>
-                    <span style={{ marginLeft: '8px', flexShrink: 0, color: 'var(--text-muted)' }}>{ifaceOpen ? '▲' : '▼'}</span>
-                  </button>
-                  {ifaceOpen && (
-                    <div style={{
-                      position: 'absolute',
-                      top: 'calc(100% + 4px)',
-                      left: 0,
-                      right: 0,
-                      background: 'var(--surface-card, #141414)',
-                      border: 'var(--border-card, 1px solid rgba(255, 255, 255, 0.15))',
-                      borderRadius: 'var(--radius-md, 8px)',
-                      zIndex: 1100,
-                      maxHeight: '200px',
-                      overflowY: 'auto',
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.65)',
-                    }}>
-                      {interfaces.length === 0 && (
-                        <div style={{ padding: '8px 12px', color: 'var(--text-muted)', font: 'var(--type-ui-sm)' }}>
-                          No interfaces found
-                        </div>
-                      )}
-                      {interfaces.map(iface => (
-                        <div
-                          key={iface.name}
-                          onClick={() => { onInterfaceSelect(iface.name); setIfaceOpen(false); }}
-                          style={{
-                            padding: '8px 12px',
-                            cursor: 'pointer',
-                            color: iface.name === selectedInterface ? 'var(--signal-teal, #00d2aa)' : 'var(--text-hi, #fff)',
-                            background: iface.name === selectedInterface ? 'var(--wash-ok, rgba(0, 210, 170, 0.14))' : 'transparent',
-                            font: 'var(--type-ui-sm)',
-                            borderBottom: '1px solid rgba(255,255,255,0.05)',
-                          }}
-                          onMouseEnter={e => { if (iface.name !== selectedInterface) (e.currentTarget as HTMLDivElement).style.background = 'rgba(255,255,255,0.06)'; }}
-                          onMouseLeave={e => { if (iface.name !== selectedInterface) (e.currentTarget as HTMLDivElement).style.background = 'transparent'; }}
-                        >
-                          {iface.description || iface.name}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
 
             <div style={{ marginTop: '20px' }}>
               <h3>Display</h3>
@@ -311,6 +276,25 @@ export const SettingsPanel: React.FC<{
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '14px', opacity: 0.85 }}>
                 <span>1</span><span>150</span>
               </div>
+            </div>
+
+            <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
+                <span style={{ fontSize: '12px' }}>Pulses (Projectiles)</span>
+                <input
+                  type="checkbox"
+                  checked={pulsesEnabled}
+                  onChange={(e) => setPulsesEnabled(e.target.checked)}
+                />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
+                <span style={{ fontSize: '12px' }}>Connection Lines</span>
+                <input
+                  type="checkbox"
+                  checked={linesEnabled}
+                  onChange={(e) => setLinesEnabled(e.target.checked)}
+                />
+              </label>
             </div>
 
             <button

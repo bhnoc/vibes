@@ -47,7 +47,7 @@ const StatsGrid = memo(({
 
 // Main StatsPanel component
 export const StatsPanel = memo(() => {
-  const { packets } = usePacketStore();
+  const { packets, totalPacketsSeen } = usePacketStore();
   const { nodes, connections } = useNetworkStore();
 
   // Calculate statistics with useMemo to prevent unnecessary recalculations
@@ -59,12 +59,14 @@ export const StatsPanel = memo(() => {
     }, {} as Record<string, number>);
 
     return {
-      totalPackets: packets.length,
+      // Lifetime total, not packets.length — the latter is a rolling window
+      // capped at MAX_PACKET_HISTORY and pegs at 1000.
+      totalPackets: totalPacketsSeen,
       uniqueNodes: nodes.length,
       uniqueConnections: connections.length,
       protocolStats
     };
-  }, [packets, nodes, connections]);
+  }, [packets, totalPacketsSeen, nodes, connections]);
 
   return (
     <div className="stats-panel">

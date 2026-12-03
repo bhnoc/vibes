@@ -3,10 +3,19 @@ import { StatusDot, StatusLevel } from './StatusDot';
 import { SeverityBadge } from './SeverityBadge';
 
 export interface NocHeaderProps {
+  brandName: string;
   currentRoute: string;
   status: string;
   error: string | null;
-  captureMode: 'simulated' | 'real' | 'zeek' | 'waiting';
+  captureMode: 'simulated' | 'real' | 'zeek' | 'netflow' | 'syslog' | 'waiting';
+  /**
+   * Server-confirmed archive replay. When true the mode chip is REPLACED, not
+   * augmented: showing "STREAMED SYSLOG" next to a replay badge would leave the
+   * live label on screen while the data is history.
+   */
+  replayActive?: boolean;
+  /** Playback multiplier from the mode message's `replay.speed`, if known. */
+  replaySpeed?: number | null;
   showSettings: boolean;
   onToggleSettings: () => void;
   showDebug?: boolean;
@@ -21,14 +30,20 @@ const MODE_LABELS: Record<string, { label: string; level: 'ok' | 'info' | 'waiti
   real: { label: 'LIVE CAPTURE', level: 'ok' },
   simulated: { label: 'SIMULATED TRAFFIC', level: 'info' },
   zeek: { label: 'ZEEK SENSOR', level: 'info' },
+  netflow: { label: 'NETFLOW V9', level: 'info' },
+  // Streamed FortiGate/FortiOS syslog over HTTP; built for the HOPE 26 NOC.
+  syslog: { label: 'STREAMED SYSLOG', level: 'ok' },
   waiting: { label: 'WAITING FOR STREAM', level: 'waiting' },
 };
 
 export const NocHeader: React.FC<NocHeaderProps> = ({
+  brandName,
   currentRoute,
   status,
   error,
   captureMode,
+  replayActive,
+  replaySpeed,
   showSettings,
   onToggleSettings,
   showDebug,
@@ -52,7 +67,15 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
     return () => clearInterval(id);
   }, []);
 
-  const modeInfo = MODE_LABELS[captureMode] || { label: captureMode.toUpperCase(), level: 'info' };
+  // Replay wins over every live label. 'critical' rather than 'info' on purpose:
+  // this is the one state where a viewer drawing conclusions from the graph would
+  // be reading the wrong dataset, so it should catch the eye.
+  const modeInfo = replayActive
+    ? {
+        label: replaySpeed ? `ARCHIVE REPLAY ${replaySpeed}x` : 'ARCHIVE REPLAY',
+        level: 'critical' as const,
+      }
+    : MODE_LABELS[captureMode] || { label: captureMode.toUpperCase(), level: 'info' as const };
 
   return (
     <header
@@ -101,7 +124,7 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
             minWidth: 0,
           }}
         >
-          Network Operations Center
+          {brandName}
         </span>
       </div>
 

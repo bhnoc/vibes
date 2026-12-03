@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -240,10 +241,16 @@ func (h *zeekHub) broadcast(p *Packet) {
 
 type zeekConnJSON struct {
 	ID struct {
-		OrigH string      `json:"orig_h"`
-		OrigP interface{} `json:"orig_p"`
-		RespH string      `json:"resp_h"`
-		RespP interface{} `json:"resp_p"`
+		OrigH             string      `json:"orig_h"`
+		OrigP             interface{} `json:"orig_p"`
+		RespH             string      `json:"resp_h"`
+		RespP             interface{} `json:"resp_p"`
+		EnrichmentAllOrig struct {
+			NetworkName interface{} `json:"network_name"`
+		} `json:"enrichment_all_orig"`
+		EnrichmentAllResp struct {
+			NetworkName interface{} `json:"network_name"`
+		} `json:"enrichment_all_resp"`
 	} `json:"id"`
 	Proto     string   `json:"proto"`
 	OrigBytes *float64 `json:"orig_bytes"`
@@ -273,6 +280,8 @@ func parseZeekConnJSONLine(line []byte) *Packet {
 	row2.ID.RespH = dst
 	row2.ID.OrigP = m["id.orig_p"]
 	row2.ID.RespP = m["id.resp_p"]
+	row2.ID.EnrichmentAllOrig.NetworkName = m["id.enrichment_all_orig.network_name"]
+	row2.ID.EnrichmentAllResp.NetworkName = m["id.enrichment_all_resp.network_name"]
 	if p, ok := m["proto"].(string); ok {
 		row2.Proto = p
 	}
@@ -317,15 +326,34 @@ func zeekRowToPacket(row *zeekConnJSON) *Packet {
 	}
 
 	return &Packet{
-		Type:      "packet",
-		Src:       row.ID.OrigH,
-		Dst:       row.ID.RespH,
-		SrcPort:   srcPort,
-		DstPort:   dstPort,
-		Size:      size,
-		Protocol:  proto,
-		Timestamp: ts,
-		Source:    "zeek",
+		Type:       "packet",
+		Src:        row.ID.OrigH,
+		Dst:        row.ID.RespH,
+		SrcPort:    srcPort,
+		DstPort:    dstPort,
+		Size:       size,
+		Protocol:   proto,
+		Timestamp:  ts,
+		Source:     "zeek",
+		SrcNetwork: networkField(row.ID.EnrichmentAllOrig.NetworkName),
+		DstNetwork: networkField(row.ID.EnrichmentAllResp.NetworkName),
+	}
+}
+
+func networkField(value interface{}) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case []interface{}:
+		parts := make([]string, 0, len(typed))
+		for _, element := range typed {
+			if text, ok := element.(string); ok {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, ",")
+	default:
+		return ""
 	}
 }
 

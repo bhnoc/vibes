@@ -10,6 +10,10 @@ import {
   calculateRelativeEdgeWidth,
   calculateRelativeNodeRadius,
 } from '../utils/messageUtils';
+import { filterNetworkGraph, type NetworkIdentity } from '../network/networkIdentity';
+import { outerRingSlot, teamRingHomes, usesTeamRing, type RingFrame } from './teamRingLayout';
+import { useNetworkFilterStore } from '../stores/networkFilterStore';
+import { cacheFilteredPosition, takeFilteredPosition, type FilteredLayoutPosition } from './layoutPositionCache';
 
 export interface LayoutNode {
   id: string;
@@ -32,6 +36,7 @@ export interface LayoutNode {
   lastActive: number;
   pinned: boolean;
   focus: boolean;   // part of a central "focus burst" (scan hub or its target)
+  networkIdentity: NetworkIdentity;
 }
 
 export interface LayoutEdge {
@@ -77,8 +82,8 @@ export const WORLD_SCALE = 1.8;
 // fixed SCREEN space (screen→world = screenPos / zoom + pan).
 export const camera = { x: 0, y: 0, zoom: 1 / WORLD_SCALE, width: 0, height: 0 };
 
-// Hex cells in ring order (center first, then expanding rings). Subnets are
-// assigned to these cells by importance, so the busiest subnet sits in the
+// Hex cells in ring order (center first, then expanding rings). Network groups
+// are assigned to these cells by importance, so the busiest group sits in the
 // center hex and quieter ones fan outward — "most important right in front".
 function hexCells(count: number): Array<{ q: number; r: number }> {
   const cells = [{ q: 0, r: 0 }];
@@ -167,24 +172,11 @@ function hashStr(s: string): number {
   return Math.abs(hash);
 }
 
-function getClusterKey(id: string): string {
-  const parts = id.split('.').map(Number);
-  if (parts.length === 4 && parts.every(p => !Number.isNaN(p))) {
-    const [a, b, c] = parts;
-    if (a === 10) return `10.${b}`;
-    if (a === 172) return `172.${b}`;
-    if (a === 192 && b === 168) return `192.168.${c}`;
-    return `${a}`;
-  }
-  return id.slice(0, 3);
-}
-
 // Deterministic home position: same IP always lands in the same spot, clustered
-// by subnet. This is what keeps the layout stable — membership and physics can
+// by network group. This keeps the layout stable — membership and physics can
 // churn, but every node is anchored to a fixed home it returns to.
-function getHomeAnchor(id: string, width: number, height: number): { x: number; y: number } {
-  const key = getClusterKey(id);
-  const h = hashStr(key);
+function getHomeAnchor(id: string, groupKey: string, width: number, height: number): { x: number; y: number } {
+  const h = hashStr(groupKey);
   const clusterX = width * (0.14 + 0.72 * ((h % 997) / 997));
   const clusterY = height * (0.14 + 0.72 * (((h >> 10) % 991) / 991));
   const nh = hashStr(id);
@@ -213,6 +205,7 @@ export function useGraphLayout(): GraphLayoutResult {
   const pinnedLastConn = useRef<Map<string, number>>(new Map());
   const physicsRef = useRef(usePhysicsStore.getState());
   const viewportRef = useRef({ width: 0, height: 0 });
+  const filteredPositionCache = useRef<Map<string, FilteredLayoutPosition>>(new Map());
 
   useEffect(() => {
     if (import.meta.env.DEV) {
@@ -235,7 +228,11 @@ export function useGraphLayout(): GraphLayoutResult {
   }, []);
 
   const deltaSync = useCallback(() => {
-    const { nodes: storeNodes, connections: storeConns } = useNetworkStore.getState();
+    const network = useNetworkStore.getState();
+    const filter = useNetworkFilterStore.getState();
+    const filtered = filterNetworkGraph(network.nodes, network.connections, filter);
+    const storeNodes = filtered.nodes;
+    const storeConns = filtered.edges;
     const { maxNodes, maxConnectionsPerNode } = useSettingsStore.getState();
     const { connectionLifetime } = physicsRef.current;
     const now = Date.now();
@@ -244,7 +241,13 @@ export function useGraphLayout(): GraphLayoutResult {
     const height = vp.height || 800;
 
     const storeById = new Map(storeNodes.map(n => [n.id, n]));
+    const networkById = new Map(network.nodes.map(n => [n.id, n]));
     const { isPined } = usePinStore.getState();
+    const filtering = filter.infrastructureOnly || filter.teamNumbers.length > 0;
+
+    for (const id of filteredPositionCache.current.keys()) {
+      if (!networkById.has(id)) filteredPositionCache.current.delete(id);
+    }
 
     // Membership hysteresis: a node leaves only when the store drops it or it
     // expires (tickLayout). Never evict by activity rank — rank churn is what
@@ -252,7 +255,13 @@ export function useGraphLayout(): GraphLayoutResult {
     // connected stays put even after the store prunes it, so docked pins never
     // vanish mid-session.
     for (const id of layoutNodes.current.keys()) {
-      const keepPinned = isPined(id) && (now - (pinnedLastConn.current.get(id) ?? 0) < PIN_IDLE_MS);
+      const layoutNode = layoutNodes.current.get(id);
+      if (filtering && networkById.has(id) && !storeById.has(id) && layoutNode) {
+        cacheFilteredPosition(filteredPositionCache.current, id, layoutNode);
+        layoutNodes.current.delete(id);
+        continue;
+      }
+      const keepPinned = !filtering && isPined(id) && (now - (pinnedLastConn.current.get(id) ?? 0) < PIN_IDLE_MS);
       if (!storeById.has(id) && !keepPinned) {
         layoutNodes.current.delete(id);
         pinnedLastConn.current.delete(id);
@@ -262,7 +271,11 @@ export function useGraphLayout(): GraphLayoutResult {
     // Refresh nodes already in the layout from their store counterparts.
     layoutNodes.current.forEach(node => {
       const sn = storeById.get(node.id);
-      if (sn) node.lastActive = sn.lastActive;
+      if (sn) {
+        node.lastActive = sn.lastActive;
+        node.networkIdentity = sn.networkIdentity;
+        node.clusterKey = sn.networkIdentity.groupKey;
+      }
     });
 
     // Live connections, heaviest first. Weight is a decayed packet/byte EWMA
@@ -324,47 +337,54 @@ export function useGraphLayout(): GraphLayoutResult {
     }
 
     // Admit new nodes in edge-weight order while there is room. A new node
-    // joins its subnet blob wherever that blob currently lives (agar.io cells
-    // join their own mass) — spawning at the static hash home instead would
+    // joins its network-group blob wherever that blob currently lives. Spawning
+    // at the static hash home instead would
     // permanently drag blob centroids toward the hash location. The hash home
-    // only seeds the first member of a brand-new cluster.
+    // only seeds the first member of a brand-new group.
     const clusterSeed = new Map<string, LayoutNode>();
     layoutNodes.current.forEach(n => {
       if (!clusterSeed.has(n.clusterKey)) clusterSeed.set(n.clusterKey, n);
     });
+    const admitNode = (id: string, protocol?: string) => {
+      if (layoutNodes.current.has(id) || layoutNodes.current.size >= maxNodes) return;
+      const sn = storeById.get(id);
+      if (!sn) return;
+      const clusterKey = sn.networkIdentity.groupKey;
+      const sibling = clusterSeed.get(clusterKey);
+      const home = getHomeAnchor(id, clusterKey, width, height);
+      const cachedPosition = takeFilteredPosition(filteredPositionCache.current, id);
+      const spawnX = cachedPosition?.x ?? (sibling ? sibling.x + (Math.random() - 0.5) * 90 : home.x + (Math.random() - 0.5) * 30);
+      const spawnY = cachedPosition?.y ?? (sibling ? sibling.y + (Math.random() - 0.5) * 90 : home.y + (Math.random() - 0.5) * 30);
+      const newNode: LayoutNode = {
+        id,
+        x: spawnX,
+        y: spawnY,
+        vx: cachedPosition?.vx ?? 0,
+        vy: cachedPosition?.vy ?? 0,
+        homeX: cachedPosition?.homeX ?? home.x,
+        homeY: cachedPosition?.homeY ?? home.y,
+        clusterKey,
+        radius: NODE_RADIUS,
+        effectiveRadius: NODE_RADIUS,
+        load: 0,
+        degree: 0,
+        color: getProtocolColor(protocol),
+        highlightColor: getHighlightColor(id),
+        alpha: 1,
+        lastActive: sn.lastActive,
+        pinned: false,
+        focus: false,
+        networkIdentity: sn.networkIdentity,
+      };
+      layoutNodes.current.set(id, newNode);
+      if (!clusterSeed.has(clusterKey)) clusterSeed.set(clusterKey, newNode);
+    };
     for (const c of visibleConns) {
-      for (const id of [c.source, c.target]) {
-        if (layoutNodes.current.has(id)) continue;
-        if (layoutNodes.current.size >= maxNodes) break;
-        const sn = storeById.get(id)!;
-        const clusterKey = getClusterKey(id);
-        const sibling = clusterSeed.get(clusterKey);
-        const home = getHomeAnchor(id, width, height);
-        const spawnX = sibling ? sibling.x + (Math.random() - 0.5) * 90 : home.x + (Math.random() - 0.5) * 30;
-        const spawnY = sibling ? sibling.y + (Math.random() - 0.5) * 90 : home.y + (Math.random() - 0.5) * 30;
-        const newNode: LayoutNode = {
-          id,
-          x: spawnX,
-          y: spawnY,
-          vx: 0,
-          vy: 0,
-          homeX: home.x,
-          homeY: home.y,
-          clusterKey,
-          radius: NODE_RADIUS,
-          effectiveRadius: NODE_RADIUS,
-          load: 0,
-          degree: 0,
-          color: getProtocolColor(c.protocol),
-          highlightColor: getHighlightColor(id),
-          alpha: 1,
-          lastActive: sn.lastActive,
-          pinned: false,
-          focus: false,
-        };
-        layoutNodes.current.set(id, newNode);
-        if (!clusterSeed.has(clusterKey)) clusterSeed.set(clusterKey, newNode);
-      }
+      admitNode(c.source, c.protocol);
+      admitNode(c.target, c.protocol);
+    }
+    if (filtering) {
+      for (const node of storeNodes) admitNode(node.id);
     }
 
     // ── Visual sizing: node radius ∝ peer connections, edge width ∝ throughput ─
@@ -475,9 +495,9 @@ export function useGraphLayout(): GraphLayoutResult {
     const adaptiveSpacing = Math.min(nodeSpacing, worldCap);
     const minPairDist = NODE_RADIUS * 2 + adaptiveSpacing;
 
-    // ── Hex territories for ALL subnets (importance-ordered) ─────────────────
-    // Every subnet gets a hex cell (busiest subnet = center hex, quieter ones
-    // fan outward). QUIET nodes settle firmly into their territory so subnets
+    // ── Hex territories for ALL network groups (importance-ordered) ──────────
+    // Every group gets a hex cell (busiest group = center hex, quieter ones
+    // fan outward). QUIET nodes settle firmly into their territory so groups
     // spread across the world; CONNECTED nodes get only a whisper of home
     // tether, so their springs pull them OUT of their territory to aggregate
     // with live peers — crossing grids toward wherever the conversation is.
@@ -519,13 +539,24 @@ export function useGraphLayout(): GraphLayoutResult {
     // so a 16:9 monitor uses its left/right real-estate instead of leaving the
     // territories in a tall centered column.
     const aspectStretch = Math.min(1.9, Math.max(1, worldW / worldH));
+    // Competition data (team-N groups) gets a fixed plan instead: infrastructure
+    // centre, teams on a ring in number order, everything else outside.
+    const teamMode = usesTeamRing(allSubnets);
+    const ringFrame: RingFrame = {
+      centerX,
+      centerY,
+      radius: Math.min(worldW, worldH) * 0.45,
+      aspect: aspectStretch,
+    };
+    const ringHomes = teamMode ? teamRingHomes(orderedSubnets, ringFrame) : undefined;
     const clusterHome = new Map<string, { x: number; y: number }>();
     orderedSubnets.forEach((key, i) => {
       const cell = cells[i];
       const px = hexToPixel(cell.q, cell.r, hexSize);
-      const tx = centerX + px.x * aspectStretch;
-      const ty = centerY + px.y;
-      // Smoothed home so a subnet gliding to a new hex (importance shift) flows.
+      const ring = ringHomes?.get(key);
+      const tx = ring ? ring.x : centerX + px.x * aspectStretch;
+      const ty = ring ? ring.y : centerY + px.y;
+      // Smoothed home so a network group gliding to a new hex flows.
       const t = clusterTargets.current.get(key) ?? { x: tx, y: ty };
       t.x += (tx - t.x) * 0.05 * dtNorm;
       t.y += (ty - t.y) * 0.05 * dtNorm;
@@ -663,18 +694,25 @@ export function useGraphLayout(): GraphLayoutResult {
       });
     });
 
-    // Per-node home = subnet hex center + a deterministic spread. Territory SIZE
-    // scales with subnet population (radius ∝ √count) so a 240-node subnet fans
-    // out across a big disk instead of piling into one hex, while a 2-node subnet
-    // stays compact. The √ radial term keeps areal density even (no center
-    // pileup). This is what actually uses the screen — the dominant subnets, the
-    // ones carrying most of the nodes, spread wide instead of clumping.
-    const territoryRadius = (key: string) =>
-      Math.max(hexSize * 0.3, minPairDist * Math.sqrt(subnetPop.get(key) ?? 1) * 0.55);
+    // Per-node home = network-group hex center + a deterministic spread. Territory
+    // size scales with group population, so large groups fan out while small groups
+    // stay compact. The square-root radial term avoids center pileup, and groups
+    // carrying most of the nodes spread wide instead of clumping.
+    const territoryRadius = (key: string) => {
+      const spread = Math.max(hexSize * 0.3, minPairDist * Math.sqrt(subnetPop.get(key) ?? 1) * 0.55);
+      // Ring territories stay compact so neighbouring teams don't blend.
+      return teamMode ? Math.min(spread, ringFrame.radius * 0.16) : spread;
+    };
     layoutNodes.current.forEach(node => {
       node.focus = focusSet.has(node.id);
       const h = clusterHome.get(node.clusterKey);
-      if (h) {
+      if (teamMode && node.clusterKey === 'unmapped') {
+        // Internet / unmapped peers talk to many teams; give each its own stable
+        // slot on the outer ring instead of one shared clump.
+        const slot = outerRingSlot(hashStr(node.id), ringFrame);
+        node.homeX = slot.x;
+        node.homeY = slot.y;
+      } else if (h) {
         const nh = hashStr(node.id);
         const ang = (nh % 360) * Math.PI / 180;
         const rad = Math.sqrt(((nh >> 9) % 100) / 100) * territoryRadius(node.clusterKey);
@@ -706,11 +744,12 @@ export function useGraphLayout(): GraphLayoutResult {
       }
 
       if (!h) return;
-      // Connected nodes keep a real pull home so subnets hold their territory
+      // Connected nodes keep a real pull home so network groups hold their territory
       // and spread across the world; springs still bend them toward live peers,
       // forming bridges BETWEEN territories rather than one central clump.
       // Quiet nodes settle firmly into their hex.
-      const homePull = connectedIds.has(node.id) ? 0.02 : 0.028;
+      // In team mode the plan is the point, so territory wins over peer springs.
+      const homePull = teamMode ? 0.06 : connectedIds.has(node.id) ? 0.02 : 0.028;
       node.vx += (node.homeX - node.x) * homePull * dtNorm;
       node.vy += (node.homeY - node.y) * homePull * dtNorm;
     });
@@ -859,18 +898,18 @@ export function useGraphLayout(): GraphLayoutResult {
       const weightResponse = Math.max(0.65, Math.min(1.6, Math.sqrt(edge.weight)));
       // Tethered pairs actively converge (agar.io-style): springs are the
       // dominant force for connected nodes, rest length shrinks with density
-      // and with flow weight so heavy talkers sit closest. Same-subnet pairs
-      // pull into tight grape-clusters; cross-subnet edges are long loose
+      // and with flow weight so heavy talkers sit closest. Same-group pairs
+      // pull into tight grape-clusters; cross-group edges are long loose
       // tethers BETWEEN blobs — that contrast is what makes groups readable.
       const sameCluster = source.clusterKey === target.clusterKey;
       const baseRest = Math.min(springRestLength, adaptiveSpacing + NODE_RADIUS * 2 + 15);
       const tightRest = Math.max(NODE_RADIUS * 2 + adaptiveSpacing + 6, baseRest - Math.min(25, edge.weight * 3));
-      // Cross-subnet edges are the whole point now: they must pull connected
+      // Cross-group edges pull connected
       // nodes together ACROSS territories so live conversations aggregate. Only
-      // a slightly longer rest length and modestly softer response than
-      // same-subnet, not the near-zero pull that used to lock nodes home.
-      // Same-subnet: tight rest + strong response → talkers snap close together.
-      // Cross-subnet: a LONG, LOOSE tether (rest scales with hex spacing, response
+      // a slightly longer rest length and modestly softer response than same-group
+      // edges, not the near-zero pull that used to lock nodes home.
+      // Same-group: tight rest + strong response makes talkers snap close together.
+      // Cross-group: a long, loose tether (rest scales with hex spacing, response
       // cut hard) so live conversations lean toward each other WITHOUT dragging
       // whole territories into a central hairball. This contrast is what spreads
       // clusters across the screen while keeping connected pairs visibly close.

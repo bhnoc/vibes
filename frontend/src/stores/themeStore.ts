@@ -168,7 +168,7 @@ interface ThemeState {
   resetThemeColors: () => void;
 }
 
-const THEME_VERSION = 1;
+const THEME_VERSION = 2;
 
 // Push the active theme's chrome colors into CSS custom properties so the
 // hardcoded-green UI (index.css) recolors without per-element JS.
@@ -188,10 +188,10 @@ export function applyThemeVars(theme: Theme) {
 export const useThemeStore = create<ThemeState>()(
   persist(
     (set) => ({
-      themeKey: 'retro-blue',
-      theme: retroBlue,
+      themeKey: 'classic',
+      theme: classic,
       setTheme: (key: string) => {
-        const base = THEMES[key] ?? retroBlue;
+        const base = THEMES[key] ?? classic;
         const overrides = getSessionCustomizations(base.key);
         const theme = { ...base, ...overrides };
         applyThemeVars(theme);
@@ -210,7 +210,7 @@ export const useThemeStore = create<ThemeState>()(
       resetThemeColors: () => {
         set((state) => {
           clearSessionCustomizations(state.themeKey);
-          const theme = { ...(THEMES[state.themeKey] ?? retroBlue) };
+          const theme = { ...(THEMES[state.themeKey] ?? classic) };
           applyThemeVars(theme);
           return { theme };
         });
@@ -220,12 +220,12 @@ export const useThemeStore = create<ThemeState>()(
       name: 'vibes-theme-storage',
       version: THEME_VERSION,
       storage: createJSONStorage(() => localStorage),
-      migrate: () => ({ themeKey: 'retro-blue', theme: retroBlue } as ThemeState),
+      migrate: () => ({ themeKey: 'classic', theme: classic } as ThemeState),
       onRehydrateStorage: () => (state) => {
         // Rebuild the theme object from its key (defends against a persisted
         // null/stale theme) and apply CSS vars as soon as it loads.
         if (state) {
-          const base = THEMES[state.themeKey] ?? retroBlue;
+          const base = THEMES[state.themeKey] ?? classic;
           const overrides = getSessionCustomizations(base.key);
           const theme = { ...base, ...overrides };
           state.theme = theme;
