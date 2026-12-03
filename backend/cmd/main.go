@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path"
+	"io/fs"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -440,6 +442,30 @@ func simulatedFallbackAllowed(lockdown bool, captureMode string) bool {
 		return true
 	}
 	return captureMode != "real" && captureMode != "pcap_replay"
+}
+
+// spaHandler serves real files from the built frontend and index.html for any
+// other path (client-side routing). The request path is resolved inside an
+// fs.FS with fs.ValidPath, so no request can name a file outside it, or even
+// learn whether one exists.
+func spaHandler(public fs.FS) http.HandlerFunc {
+	files := http.FileServer(http.FS(public))
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if name != "" && fs.ValidPath(name) {
+			if fi, err := fs.Stat(public, name); err == nil && !fi.IsDir() {
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		index, err := fs.ReadFile(public, "index.html")
+		if err != nil {
+			http.Error(w, "frontend not built", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(index)
+	}
 }
 
 func defaultCaptureSystem() (capture.PacketCapture, string) {
@@ -1621,16 +1647,7 @@ func main() {
 	// Serve the built frontend from ./public with SPA fallback: real asset
 	// files (JS/CSS/favicon) are served directly; any other path returns
 	// index.html so client-side routing works.
-	publicFS := http.FileServer(http.Dir("public"))
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			if fi, err := os.Stat("public" + r.URL.Path); err == nil && !fi.IsDir() {
-				publicFS.ServeHTTP(w, r)
-				return
-			}
-		}
-		http.ServeFile(w, r, "public/index.html")
-	})
+	http.HandleFunc("/", spaHandler(os.DirFS("public")))
 
 	srv := &http.Server{
 		Addr:              *addr,
