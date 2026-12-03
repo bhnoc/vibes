@@ -61,6 +61,7 @@ var (
 	s3RawBucket    = flag.String("s3-raw-bucket", "", "S3 bucket for gzipped raw upstream JSON archives (empty disables)")
 	s3ParsedBucket = flag.String("s3-parsed-bucket", "", "S3 bucket for gzipped parsed NDJSON packet archives (empty disables)")
 	s3ZeekBucket   = flag.String("s3-zeek-bucket", "", "S3 bucket containing Zeek conn logs; when set, S3 Zeek is the default WebSocket source")
+	netflowListen  = flag.String("netflow-listen", "", "start the NetFlow v9 collector at boot on ip:port (e.g. 0.0.0.0:2055) and make it the default WebSocket source; operator-only, works under lockdown")
 	s3ZeekPrefix   = flag.String("s3-zeek-prefix", "", "key prefix above the YYYY-MM-DD/ folders in -s3-zeek-bucket (e.g. EVENT/); empty = bucket root")
 	s3Prefix       = flag.String("s3-prefix", "", "optional key prefix for S3 archive objects")
 	s3Region       = flag.String("s3-region", "", "AWS region for S3 operations (empty: resolve from AWS_REGION / EC2 IMDS)")
@@ -435,13 +436,11 @@ func lockdownOperatorSources(allowOperator bool, iface, pcap, zeekAddr string, d
 	return "", "", zeekAddr != "" || dumpcap
 }
 
-// simulatedFallbackAllowed: under lockdown, live and pcap capture fail loudly
-// instead of quietly showing synthetic traffic on a public screen.
+// simulatedFallbackAllowed: under lockdown every source is the operator's
+// choice, so a failure is shown as a failure, never quietly replaced with
+// synthetic traffic on a public screen.
 func simulatedFallbackAllowed(lockdown bool, captureMode string) bool {
-	if !lockdown {
-		return true
-	}
-	return captureMode != "real" && captureMode != "pcap_replay"
+	return !lockdown
 }
 
 // spaHandler serves real files from the built frontend and index.html for any
@@ -468,12 +467,37 @@ func spaHandler(public fs.FS) http.HandlerFunc {
 	}
 }
 
+// parseNetflowListen splits "ip:port" (or ":port") for -netflow-listen. Ports
+// below 1024 are refused so the collector never needs root.
+func parseNetflowListen(value string) (string, int, error) {
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(value))
+	if err != nil {
+		return "", 0, fmt.Errorf("want ip:port, got %q: %w", value, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1024 || port > 65535 {
+		return "", 0, fmt.Errorf("port must be 1024-65535, got %q", portText)
+	}
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	if net.ParseIP(host) == nil {
+		return "", 0, fmt.Errorf("bind address must be an IP, got %q", host)
+	}
+	return host, port, nil
+}
+
 func defaultCaptureSystem() (capture.PacketCapture, string) {
 	if *s3ZeekBucket != "" {
 		return capture.NewS3ZeekCapture(), capture.CaptureModeS3ZeekConn
 	}
 	if *syslogEnable {
 		return capture.NewStreamedSyslogCapture(), capture.CaptureModeStreamedSyslog
+	}
+	// The collector is the default once it is listening: started at boot with
+	// -netflow-listen, or (unlocked hosts only) from the Settings panel.
+	if *netflowListen != "" || capture.GetNetFlowManager().IsListening() {
+		return capture.NewNetFlowV9Capture(), "netflow_v9"
 	}
 	return capture.NewSimulatedCapture(), "simulated"
 }
@@ -1337,6 +1361,9 @@ func statusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"brand_name": statusBrandName(*brandName),
+		// Lets the UI hide controls the server would refuse anyway (UX only; the
+		// server is the enforcement).
+		"capture_lockdown": *lockdownCaptureSources,
 		"dumpcap":    dumpcapStatus,
 		"netflow":    capture.GetNetFlowManager().Status(),
 		"syslog":     capture.GetSyslogManager().Status(),
@@ -1384,6 +1411,17 @@ func main() {
 	}
 
 	log.Printf("🔥 Starting VIBES Backend Server")
+
+	if *netflowListen != "" {
+		bindIP, port, err := parseNetflowListen(*netflowListen)
+		if err != nil {
+			log.Fatalf("-netflow-listen: %v", err)
+		}
+		if err := capture.GetNetFlowManager().Start(bindIP, port); err != nil {
+			log.Fatalf("NetFlow v9 collector startup failed: %v", err)
+		}
+		log.Printf("NetFlow v9 collector listening on %s (default WebSocket source)", *netflowListen)
+	}
 
 	if *s3ZeekBucket != "" {
 		s3ZeekManager = capture.ConfigureS3ZeekManager(capture.S3ZeekConfig{
