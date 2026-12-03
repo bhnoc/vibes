@@ -15,7 +15,7 @@ Built for and run at two events (HOPE 26 and the NCAE Cyber Games):
 - **Team and network grouping** from the sensor's `network_name` enrichment (`team-N-*`, `competition-*`, `scoring-*`, `red-team-*`, `staff-*`, `WAN`): stable per-team colours, a legend with filters, and a team-ring layout (infrastructure in the centre, teams around it, internet hosts outside).
 - **"Pew pew" projectiles**: a shot flies from originator to responder for every connection (shape from the service or well-known port, glow from bytes, speed from duration), plus a looping flow of dots on every recently active edge. Edges curve so parallel lines separate. Toggle with `?pulses=0/1` and `?lines=0/1` or in Settings.
 - **Streamed FortiOS syslog** (`-syslog-enable -syslog-url ...`) with a privacy allow-list (no client MACs, DNS query names or free text reach a viewer), optional S3 archiving, and **archive replay** with curated presets (see [docs/REPLAY.md](docs/REPLAY.md)).
-- **NetFlow v9 collector** as another capture source.
+- **NetFlow v9 collector** (from #46): `-netflow-listen ip:port` starts it at boot and makes flows the live source; Settings shows the collector's stats, and on an unlocked (local/lab) server offers the original listen address, port and start/stop controls.
 - **Public-host hardening**: `-lockdown-capture-sources` refuses every viewer-supplied source selector, and under lockdown a failed live or pcap capture errors instead of silently showing simulated traffic.
 - **Branding**: `-brand-name` sets the site name; viewers can override it in Settings.
 
@@ -170,6 +170,13 @@ vibes-server -addr 127.0.0.1:8080 -lockdown-capture-sources -lockdown-allow-oper
   -iface <tap-interface> -brand-name <your-event>
 ```
 `-lockdown-allow-operator-capture` keeps the interface (or `-pcap` / `-dumpcap`) you started it with; without it, lockdown deliberately ignores host capture, which is right for a cloud host whose NIC carries its own traffic. Viewer selectors such as `?interface=` still get 403.
+
+**Flows from a NetFlow v9 exporter** (router or firewall; no capture privileges needed):
+```bash
+vibes-server -addr 127.0.0.1:8080 -lockdown-capture-sources -netflow-listen 0.0.0.0:2055 \
+  -brand-name <your-event>
+```
+Point the exporter at the server on UDP 2055 (any port 1024 to 65535).
 
 Put a reverse proxy with TLS in front of `127.0.0.1:8080` (it serves HTTP and the `/ws` WebSocket).
 

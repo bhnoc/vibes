@@ -43,7 +43,7 @@ func TestSimulatedFallbackAllowed(t *testing.T) {
 	if !simulatedFallbackAllowed(false, "real") {
 		t.Fatal("development (no lockdown) keeps the old fallback")
 	}
-	for _, mode := range []string{"real", "pcap_replay"} {
+	for _, mode := range []string{"real", "pcap_replay", "netflow_v9", "zeek_conn", "streamed_syslog"} {
 		if simulatedFallbackAllowed(true, mode) {
 			t.Fatalf("lockdown must not fall back to simulation for %s", mode)
 		}
@@ -82,5 +82,30 @@ func TestVenueCaptureFailureDoesNotFallBackToSimulation(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "real capture failed") {
 		t.Fatalf("body = %q, want a capture-failed message", w.Body.String())
+	}
+}
+
+func TestParseNetflowListen(t *testing.T) {
+	ok := map[string]string{"0.0.0.0:2055": "0.0.0.0", ":2055": "0.0.0.0", "10.0.0.5:9995": "10.0.0.5", "[::]:2055": "::"}
+	for in, wantHost := range ok {
+		host, port, err := parseNetflowListen(in)
+		if err != nil || host != wantHost || port < 1024 {
+			t.Fatalf("%q -> (%q, %d, %v)", in, host, port, err)
+		}
+	}
+	for _, bad := range []string{"2055", "0.0.0.0:53", "0.0.0.0:70000", "eth0:2055", "0.0.0.0:abc"} {
+		if _, _, err := parseNetflowListen(bad); err == nil {
+			t.Fatalf("%q should be rejected", bad)
+		}
+	}
+}
+
+// -netflow-listen makes NetFlow the plain /ws source, like S3 and syslog.
+func TestDefaultCaptureSystem_usesNetFlow_whenListenConfigured(t *testing.T) {
+	oldS3, oldSyslog, oldNF := *s3ZeekBucket, *syslogEnable, *netflowListen
+	*s3ZeekBucket, *syslogEnable, *netflowListen = "", false, "0.0.0.0:2055"
+	t.Cleanup(func() { *s3ZeekBucket, *syslogEnable, *netflowListen = oldS3, oldSyslog, oldNF })
+	if _, mode := defaultCaptureSystem(); mode != "netflow_v9" {
+		t.Fatalf("mode = %q, want netflow_v9", mode)
 	}
 }
