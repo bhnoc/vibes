@@ -4,6 +4,7 @@ import { MAX_BRAND_NAME_LENGTH, useSettingsStore } from '../stores/settingsStore
 import { useThemeStore, THEMES } from '../stores/themeStore';
 import { FiWifi, FiSliders } from 'react-icons/fi';
 import { PhysicsPanel } from './PhysicsPanel';
+import { describeCaptureSource } from '../utils/captureSource';
 
 type Tab = 'network' | 'physics';
 
@@ -33,50 +34,17 @@ export type NetFlowListenerStatus = {
 export const SettingsPanel: React.FC<{
   brandName: string;
   serverBrandName: string;
-  captureMode: 'simulated' | 'real' | 'zeek' | 'netflow' | 'syslog' | 'waiting';
-  onCaptureModeChange: (mode: 'simulated' | 'real' | 'zeek' | 'netflow' | 'syslog') => void;
-  interfaces: Array<{ name: string; description: string }>;
-  selectedInterface: string;
-  onInterfaceSelect: (iface: string) => void;
-  zeekTcpAddr: string;
-  onZeekTcpAddrChange: (addr: string) => void;
-  netflowAddresses: NetFlowHostAddress[];
-  netflowBindIP: string;
-  onNetflowBindIPChange: (ip: string) => void;
-  netflowPort: number;
-  onNetflowPortChange: (port: number) => void;
-  netflowStatus: NetFlowListenerStatus | null;
-  netflowBusy: boolean;
-  onNetflowStart: () => void;
-  onNetflowStop: () => void;
-  /** Current frontend WebSocket URL (updates when mode / Zeek address changes). */
-  wsPreviewUrl: string | null;
+  /** The capture mode the server announced over the WebSocket. */
+  serverCaptureMode: string | null;
   onMinimize: () => void;
-}> = ({ 
+}> = ({
   brandName,
   serverBrandName,
-  captureMode, 
-  onCaptureModeChange, 
-  interfaces, 
-  selectedInterface, 
-  onInterfaceSelect,
-  zeekTcpAddr,
-  onZeekTcpAddrChange,
-  netflowAddresses,
-  netflowBindIP,
-  onNetflowBindIPChange,
-  netflowPort,
-  onNetflowPortChange,
-  netflowStatus,
-  netflowBusy,
-  onNetflowStart,
-  onNetflowStop,
-  wsPreviewUrl,
+  serverCaptureMode,
   onMinimize
 }) => {
   const [activeTab, setActiveTab] = useState<Tab>('network');
-  const [ifaceOpen, setIfaceOpen] = useState(false);
-  const ifaceRef = useRef<HTMLDivElement>(null);
+  const captureSource = describeCaptureSource(serverCaptureMode);
   const { clearNetwork } = useNetworkStore();
   const {
     maxNodes,
@@ -92,15 +60,6 @@ export const SettingsPanel: React.FC<{
     setLinesEnabled,
   } = useSettingsStore();
   const { themeKey, setTheme } = useThemeStore();
-
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (ifaceRef.current && !ifaceRef.current.contains(e.target as Node)) setIfaceOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
 
   const [position, setPosition] = useState({ x: typeof window !== 'undefined' ? window.innerWidth - 380 : 800, y: 68 });
   const [isDragging, setIsDragging] = useState(false);
@@ -271,7 +230,7 @@ export const SettingsPanel: React.FC<{
               * `real` (live NIC capture) would stream this host's own traffic -
               * private IPs and internal VPC flows - to anonymous visitors, and
               * `zeek`/`netflow` would make the server bind listening ports. The
-              * source is fixed server-side to streamed syslog.
+              * source is fixed server-side by the operator's flags.
               *
               * NOTE: removing these controls is a UX measure, not a security
               * control - it removes discoverability and prevents accidental
@@ -280,9 +239,9 @@ export const SettingsPanel: React.FC<{
               * the reverse-proxy allow-list.
               */}
             <h3>Capture Source</h3>
+            <p style={{ fontSize: '12px', margin: '4px 0 2px' }}>{captureSource.label}</p>
             <p style={{ fontSize: '11px', opacity: 0.8, color: 'var(--text-muted)' }}>
-              Streamed FortiGate/FortiOS syslog (HOPE 26 NOC). Fixed for this
-              deployment; source switching is disabled server-side.
+              {captureSource.detail} Set on the server; viewers cannot change it.
             </p>
 
 

@@ -8,8 +8,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { formatGeoLabel, getGeo, isExternalIPv4, requestGeo } from '../utils/geoLookup';
 import { networkIdentityColor } from '../network/networkIdentity';
 import { CanvasNodeHover, type CanvasNodeHoverHandle } from './CanvasNodeHover';
-import { Projectile, serviceToCoreShape, durationToTravelTime, computeProjectiles, drawCoreShape, projectilePalette } from './projectiles';
-import { usePacketStore } from '../stores/packetStore';
+import { Projectile, computeProjectiles, drawCoreShape, projectilePalette } from './projectiles';
 import { ambientFlow, edgeControlPoint, edgePhase, pointOnEdge, recordEdgeActivity, type EdgeActivity } from './edgeFlow';
 
 // Shots per edge / on screen. A poller volley is ~100 connections at once, so the

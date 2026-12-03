@@ -1,10 +1,9 @@
-import { useEffect, useState, memo, Suspense, lazy, useMemo, useRef } from 'react'
+import { useEffect, useState, memo, lazy, useMemo, useRef } from 'react'
 import { useWebSocket } from './hooks/useWebSocket'
 import { usePacketProcessor } from './hooks/usePacketProcessor'
 import { usePacketStore } from './stores/packetStore'
 import { useNetworkStore } from './stores/networkStore'
 import { useSizeStore } from './stores/sizeStore'
-import { getApiBaseUrl } from './utils/websocketUtils'
 import './index.css'
 import { logger } from './utils/logger'
 import { useWebSocketPinning } from './hooks/useWebSocketPinning'
@@ -18,56 +17,31 @@ import type { LiveCaptureMode } from './utils/liveWebSocketUrl'
 import { RendererSelector } from './components/RendererSelector'
 import { CaptureContext } from './components/MinimalGraph'
 import { SettingsPanel } from './components/SettingsPanel' // Direct import
-import type { NetFlowHostAddress, NetFlowListenerStatus } from './components/SettingsPanel'
 import { UnifiedDebugPanel } from './components/UnifiedDebugPanel'
 import { PerformanceTestData } from './components/PerformanceTestData'
 // import { IPDebugPage } from './components/IPDebugPage'  // Using lazy loading instead
 
 // Only lazy load non-critical components
-const StatsPanel = lazy(() => import('./components/StatsPanel').then(module => ({ default: module.StatsPanel })))
 const IPDebugPage = lazy(() => import('./components/IPDebugPage').then(module => ({ default: module.IPDebugPage })))
 
-import { CommandBar } from './components/CommandBar';
-import { NocHeader, NocStatusBar, NodeInspector, PerformanceTestWindow, ReplayBanner, ReplayPicker } from './components/noc';
+import { NocHeader, NocStatusBar, NodeInspector, ReplayBanner, ReplayPicker } from './components/noc';
 import { FeedStaleBanner } from './components/noc/FeedStaleBanner';
 import { ThemeLegend } from './components/ThemeLegend';
 import { useReplayStore, buildReplayWsUrl, clampReplaySpeed, replayDisplaySpeed } from './stores/replayStore';
-
-// Loading fallback
-const LoadingFallback = () => (
-  <div style={{ 
-    position: 'fixed', 
-    top: '20px', 
-    right: '20px', 
-    background: 'rgba(0,0,0,0.8)',
-    border: '1px solid #00ff00',
-    padding: '10px',
-    color: '#00ff00',
-    zIndex: 1000
-  }}>
-    Loading stats...
-  </div>
-)
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
 
 export const App = memo(() => {
   // --- State Declarations ---
   const [captureMode, setCaptureMode] = useState<LiveCaptureMode>('syslog');
-  const [zeekTcpAddr, setZeekTcpAddr] = useState<string>(':4777');
-  const [netflowAddresses, setNetflowAddresses] = useState<NetFlowHostAddress[]>([]);
-  const [netflowBindIP, setNetflowBindIP] = useState<string>('0.0.0.0');
-  const [netflowPort, setNetflowPort] = useState<number>(2055);
-  const [netflowStatus, setNetflowStatus] = useState<NetFlowListenerStatus | null>(null);
-  const [netflowBusy, setNetflowBusy] = useState(false);
-  const [interfaces, setInterfaces] = useState<{ name: string; description: string }[]>([]);
-  const [selectedInterface, setSelectedInterface] = useState<string>('');
+  // Viewers no longer pick an interface (the server's flags decide), so the
+  // client always asks for the server default.
+  const selectedInterface = '';
   const [currentRenderer, setCurrentRenderer] = useState('canvas');
   const [currentRoute, setCurrentRoute] = useState(window.location.hash.slice(1) || 'main');
   const [initialLoad, setInitialLoad] = useState(true);
   const [performanceTestData, setPerformanceTestData] = useState({ enabled: false, nodeCount: 0, connectionCount: 0 });
   const { showSettings, showDebug, showLegend, toggleSettings, toggleDebug, toggleLegend } = useWindowStore();
-  const [showPerfTest, setShowPerfTest] = useState(false);
   const [serverBrandName, setServerBrandName] = useState(DEFAULT_BRAND_NAME);
 
   useEffect(() => {
@@ -77,7 +51,7 @@ export const App = memo(() => {
   }, [captureMode, toggleSettings]);
 
   // --- Store Hooks ---
-  const { packets, clearPackets } = usePacketStore()
+  const { clearPackets } = usePacketStore()
   const { clearNetwork } = useNetworkStore()
   const { setSize } = useSizeStore()
   const { themeKey } = useThemeStore()
@@ -316,68 +290,6 @@ export const App = memo(() => {
     }
   }, [actualCaptureMode, brandName]);
   
-  const handleCaptureModeChange = (mode: 'simulated' | 'real' | 'zeek' | 'netflow' | 'syslog') => {
-    logger.log("🔄 User switching mode to:", mode);
-    
-    // Prevent multiple rapid calls
-    if (userInitiatedChangeRef.current) {
-      logger.log("⏳ Mode change already in progress, ignoring duplicate call");
-      return;
-    }
-    
-    // Set flag to prevent server state from overriding user choice
-    userInitiatedChangeRef.current = true;
-    
-    // Batch all state updates together
-    setCaptureMode(mode);
-    clearPackets();
-    clearNetwork();
-    
-    // Reset the flag after state has had time to propagate
-    setTimeout(() => {
-      userInitiatedChangeRef.current = false;
-    }, 2000);
-  }
-
-  // NetFlow listener control is removed from this build. It used to POST
-  // /api/netflow/start, which makes the server net.ListenUDP() on a
-  // caller-supplied bind IP and port - i.e. a public viewer could open a UDP
-  // socket on this host. The backend refuses these routes under
-  // -lockdown-capture-sources; these stubs exist only to satisfy the
-  // SettingsPanel props contract and intentionally do nothing.
-  const handleNetflowStart = async () => { /* disabled: capture control locked down */ };
-  const handleNetflowStop = async () => { /* disabled: capture control locked down */ };
-
-  const handleInterfaceSelect = (iface: string) => {
-    logger.log("🔌 Interface selected:", iface);
-    
-    // Prevent multiple rapid calls
-    if (userInitiatedChangeRef.current) {
-      logger.log("⏳ Interface change already in progress, ignoring duplicate call");
-      return;
-    }
-    
-    // Set flag to prevent server state from overriding user choice
-    userInitiatedChangeRef.current = true;
-    
-    // Batch all state updates together
-    setSelectedInterface(iface);
-    
-    // If user selects an interface, automatically switch to real mode
-    if (iface && captureMode !== 'real') {
-      logger.log("Switching to real mode because interface was selected");
-      setCaptureMode('real');
-    }
-    
-    clearPackets();
-    clearNetwork();
-    
-    // Reset the flag after state has had time to propagate
-    setTimeout(() => {
-      userInitiatedChangeRef.current = false;
-    }, 2000);
-  }
-
   // Off / back to live. Only turns replay off — it does NOT pick a capture source,
   // so the socket falls back to whatever this deployment's default is and the
   // server stays the authority on what that means.
@@ -468,26 +380,10 @@ export const App = memo(() => {
         {showSettings && (
           <div className="sidebar">
             <div className="sidebar-section">
-              <SettingsPanel 
+              <SettingsPanel
                 brandName={brandName}
                 serverBrandName={serverBrandName}
-                captureMode={captureMode}
-                onCaptureModeChange={handleCaptureModeChange} 
-                interfaces={interfaces}
-                selectedInterface={selectedInterface}
-                onInterfaceSelect={handleInterfaceSelect}
-                zeekTcpAddr={zeekTcpAddr}
-                onZeekTcpAddrChange={setZeekTcpAddr}
-                netflowAddresses={netflowAddresses}
-                netflowBindIP={netflowBindIP}
-                onNetflowBindIPChange={setNetflowBindIP}
-                netflowPort={netflowPort}
-                onNetflowPortChange={setNetflowPort}
-                netflowStatus={netflowStatus}
-                netflowBusy={netflowBusy}
-                onNetflowStart={handleNetflowStart}
-                onNetflowStop={handleNetflowStop}
-                wsPreviewUrl={wsUrl}
+                serverCaptureMode={actualCaptureMode ?? null}
                 onMinimize={() => toggleSettings(false)}
               />
             </div>
