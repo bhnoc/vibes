@@ -1,12 +1,53 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
 
+func TestStatusBrandName_Default(t *testing.T) {
+	if got := statusBrandName(*brandName); got != "vibes" {
+		t.Fatalf("default status brand name = %q, want %q", got, "vibes")
+	}
+}
+
+func TestStatusBrandName_ConfiguredAndCappedByUnicodeCharacters(t *testing.T) {
+	configured := strings.Repeat("界", 64) + "suffix"
+
+	if got := statusBrandName(configured); got != strings.Repeat("界", 64) {
+		t.Fatalf("configured status brand name = %q, want 64 Unicode characters", got)
+	}
+}
+
+func TestStatusHandler_ConfiguredBrandNameAndExistingFields(t *testing.T) {
+	previousBrandName := *brandName
+	*brandName = "configured.example"
+	t.Cleanup(func() { *brandName = previousBrandName })
+
+	response := httptest.NewRecorder()
+	statusHandler(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+
+	var payload map[string]json.RawMessage
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode status response: %v", err)
+	}
+	var gotBrandName string
+	if err := json.Unmarshal(payload["brand_name"], &gotBrandName); err != nil {
+		t.Fatalf("decode brand_name: %v", err)
+	}
+	if gotBrandName != "configured.example" {
+		t.Fatalf("status brand_name = %q, want %q", gotBrandName, "configured.example")
+	}
+	for _, key := range []string{"dumpcap", "netflow", "syslog", "replay", "s3_zeek"} {
+		if _, ok := payload[key]; !ok {
+			t.Errorf("status response missing existing key %q", key)
+		}
+	}
+}
 
 func TestIsIPPinned(t *testing.T) {
 	tests := []struct {

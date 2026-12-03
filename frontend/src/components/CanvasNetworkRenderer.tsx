@@ -1,26 +1,58 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import { useSizeStore } from '../stores/sizeStore';
 import { useGraphLayout, WORLD_SCALE, camera } from '../hooks/useGraphLayout';
-import { useThemeStore, subnetNodeColor, edgeColor, Theme } from '../stores/themeStore';
+import { useThemeStore, edgeColor, Theme } from '../stores/themeStore';
 import { usePinStore } from '../stores/pinStore';
+import { useInspectorStore } from '../stores/inspectorStore';
+import { useSettingsStore } from '../stores/settingsStore';
 import { formatGeoLabel, getGeo, isExternalIPv4, requestGeo } from '../utils/geoLookup';
+import { networkIdentityColor } from '../network/networkIdentity';
+import { CanvasNodeHover, type CanvasNodeHoverHandle } from './CanvasNodeHover';
+import { Projectile, serviceToCoreShape, durationToTravelTime, computeProjectiles, drawCoreShape, projectilePalette } from './projectiles';
+import { usePacketStore } from '../stores/packetStore';
+import { ambientFlow, edgeControlPoint, edgePhase, pointOnEdge, recordEdgeActivity, type EdgeActivity } from './edgeFlow';
+
+// Shots per edge / on screen. A poller volley is ~100 connections at once, so the
+// per-edge cap has to be well above the old 8 for a volley to read as one.
+const SHOTS_PER_EDGE = 24;
+const SHOTS_GLOBAL = 800;
 
 // Start zoomed out so the whole (larger-than-viewport) world fits, leaving real
 // room to zoom in. zoom = 1/WORLD_SCALE with pan (0,0) maps world → viewport 1:1.
 const FIT_ZOOM = 1 / WORLD_SCALE;
 
+// Global exported function or event emitter / store helper so packet ingestion can spawn projectiles
+let globalSpawnProjectile: ((p: Projectile) => void) | null = null;
+export function spawnProjectile(p: Projectile) {
+  globalSpawnProjectile?.(p);
+}
+
 export const CanvasNetworkRenderer: React.FC = React.memo(() => {
   const canvasRef    = useRef<HTMLCanvasElement>(null);
   const animationRef = useRef<number>();
-  // Pan/zoom/viewport live in the shared module `camera` so the layout can read
-  // them to dock pinned nodes in fixed screen space.
   const viewportRef  = useRef(camera);
   const frameCount   = useRef(0);
   const lastFpsTime  = useRef(0);
   const fpsRef       = useRef(0);
+  const hoverRef     = useRef<CanvasNodeHoverHandle>(null);
+  const projectilesRef = useRef<Projectile[]>([]);
+  const edgeActivityRef = useRef<Map<string, EdgeActivity>>(new Map());
 
   const { width, height } = useSizeStore();
   const { layoutNodes, layoutEdges, tick } = useGraphLayout();
+
+  useEffect(() => {
+    globalSpawnProjectile = (p: Projectile) => {
+      projectilesRef.current = computeProjectiles(projectilesRef.current, [p], SHOTS_PER_EDGE, SHOTS_GLOBAL);
+      const activity = edgeActivityRef.current;
+      activity.set(p.edgeKey, recordEdgeActivity(
+        activity.get(p.edgeKey), p.edgeKey, p.sourceId, p.targetId, p.color, p.duration, p.startTime / 1000,
+      ));
+    };
+    return () => {
+      globalSpawnProjectile = null;
+    };
+  }, []);
 
   // Active theme read per-frame via a ref so switching recolors instantly
   // with zero React re-renders in the render loop.
@@ -102,6 +134,11 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       overview: boolean;
     };
     const portLabelJobs: PortLabelJob[] = [];
+    // Visibility of each edge by canonical pair, so ambient flow fades with the
+    // edge instead of floating on after its line has gone.
+    const edgeVisibility = new Map<string, number>();
+    const { linesEnabled, pulsesEnabled } = useSettingsStore.getState();
+
     edges.forEach(edge => {
       const src = nodes.get(edge.sourceId);
       const tgt = nodes.get(edge.targetId);
@@ -119,12 +156,17 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       const weightedWidth = Math.min(18, baseWidth * Math.max(0.85, Math.min(1.25, weightBoost)));
       const lineWidth = proto === 'icmp' ? Math.max(1, weightedWidth - 0.75) : weightedWidth;
 
-      ctx.strokeStyle = edgeColor(proto, edgeAlpha, theme);
-      ctx.lineWidth   = lineWidth;
-      ctx.beginPath();
-      ctx.moveTo(src.x, src.y);
-      ctx.lineTo(tgt.x, tgt.y);
-      ctx.stroke();
+      const control = edgeControlPoint(edge.sourceId, src, edge.targetId, tgt);
+      const pairKey = edge.sourceId < edge.targetId ? `${edge.sourceId}<->${edge.targetId}` : `${edge.targetId}<->${edge.sourceId}`;
+      edgeVisibility.set(pairKey, Math.max(edgeVisibility.get(pairKey) ?? 0, edge.alpha));
+      if (linesEnabled) {
+        ctx.strokeStyle = edgeColor(proto, edgeAlpha, theme);
+        ctx.lineWidth   = lineWidth;
+        ctx.beginPath();
+        ctx.moveTo(src.x, src.y);
+        ctx.quadraticCurveTo(control.x, control.y, tgt.x, tgt.y);
+        ctx.stroke();
+      }
 
       // Queue port/protocol labels for the overlay pass. Show ALL when zoomed
       // in; at overview, only interesting edges (high fan-out / pinned) up to
@@ -134,10 +176,11 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
         vp.zoom > 1.5 ||
         (interestingEdge && vp.zoom >= FIT_ZOOM * 0.9)
       )) {
+        const mid = pointOnEdge(src, tgt, control, 0.5);
         portLabelJobs.push({
           label: `${edge.protocol?.toUpperCase() ?? ''}:${edge.dstPort}`,
-          mx: (src.x + tgt.x) / 2,
-          my: (src.y + tgt.y) / 2,
+          mx: mid.x,
+          my: mid.y,
           fontSize: 11 / vp.zoom,
           fill: edgeColor(
             edge.protocol,
@@ -148,6 +191,87 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
         });
       }
     });
+
+    // ── Draw Projectiles (Pew Pew Pulses) ───────────────────────────────────
+    if (pulsesEnabled) {
+      const activeProjectiles: Projectile[] = [];
+      const currentTime = performance.now();
+
+      // Ambient flow: a continuous loop of dots on every recently active edge,
+      // fading as it goes quiet, so the map keeps moving between volleys.
+      const nowS = currentTime / 1000;
+      // Dot sizes are screen pixels (like labels), so the zoomed-out overview
+      // doesn't shrink them to specks.
+      const px1 = 1 / vp.zoom;
+      for (const [key, activity] of edgeActivityRef.current) {
+        const flow = ambientFlow(activity, nowS);
+        if (flow.dots === 0) {
+          edgeActivityRef.current.delete(key);
+          continue;
+        }
+        const from = nodes.get(activity.sourceId);
+        const to = nodes.get(activity.targetId);
+        const visibility = edgeVisibility.get(key) ?? 0;
+        if (!from || !to || visibility <= 0) continue;
+        const control = edgeControlPoint(activity.sourceId, from, activity.targetId, to);
+        const palette = projectilePalette(activity.color);
+        const base = edgePhase(key);
+        ctx.globalAlpha = Math.min(0.95, (0.35 + 0.6 * flow.strength) * Math.min(1, visibility * 1.5));
+        for (let k = 0; k < flow.dots; k++) {
+          const t = (nowS / flow.cycle + base + k / flow.dots) % 1;
+          const pt = pointOnEdge(from, to, control, t);
+          const halo = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, 9 * px1);
+          halo.addColorStop(0, palette.haloInner);
+          halo.addColorStop(0.4, palette.haloMid);
+          halo.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 9 * px1, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = palette.core;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 2.6 * px1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      for (const p of projectilesRef.current) {
+        const srcNode = nodes.get(p.sourceId);
+        const tgtNode = nodes.get(p.targetId);
+        if (!srcNode || !tgtNode) continue; // skip if either node gone or filtered out
+
+        const elapsed = (currentTime - p.startTime) / 1000;
+        if (elapsed < 0 || elapsed > p.duration) continue; // expired or future
+
+        const progress = Math.max(0, Math.min(1, elapsed / p.duration));
+        const shotControl = edgeControlPoint(p.sourceId, srcNode, p.targetId, tgtNode);
+        const { x: px, y: py } = pointOnEdge(srcNode, tgtNode, shotControl, progress);
+
+        // Glow halo radius from log1p(orig_bytes + resp_bytes)
+        const totalBytes = p.origBytes + p.respBytes;
+        const haloRadius = Math.max(6, Math.min(24, 3 + Math.log1p(totalBytes) * 1.5)) * px1;
+        const coreRadius = Math.max(2.5, Math.min(7, 2 + Math.log1p(totalBytes) * 0.35)) * px1;
+
+        // Radial gradient halo, lifted so dark infrastructure greys still glow
+        const palette = projectilePalette(p.color);
+        const gradient = ctx.createRadialGradient(px, py, 0, px, py, haloRadius);
+        gradient.addColorStop(0, palette.haloInner);
+        gradient.addColorStop(0.36, palette.haloMid);
+        gradient.addColorStop(1, 'rgba(0,0,0,0)');
+
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.arc(px, py, haloRadius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Core shape
+        drawCoreShape(ctx, p.shape, px, py, coreRadius, palette.core, palette.core);
+
+        activeProjectiles.push(p);
+      }
+      projectilesRef.current = activeProjectiles;
+    }
 
     // ── Port labels (always above edge strokes) ─────────────────────────────
     let portLabels = 0;
@@ -209,9 +333,9 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       const dimBulk = anyFocus && !isFocus && !node.pinned;
       const visualAlpha = isFocus ? 1 : node.alpha * (dimBulk ? 0.34 : 1);
 
-      // Node fill: per-subnet hue from the active theme, brighter when talking.
-      // This is what makes subnet blobs read as coherent color groups.
-      const bodyColor = subnetNodeColor(node.clusterKey, 1, theme);
+      // Node fill: stable team hue or achromatic infrastructure tone from the
+      // active theme. This makes classified network groups read consistently.
+      const bodyColor = networkIdentityColor(node.networkIdentity, theme);
 
       // Glow ring — always for focus nodes (stronger), plus active nodes.
       if (isFocus || (node.radius > 7 && isConnected && !dimBulk)) {
@@ -353,11 +477,15 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       downX = e.clientX;
       downY = e.clientY;
       hitId = hitTestNode(e.clientX, e.clientY) ?? hoverId;
+      hoverRef.current?.hide();
       setCursor('grabbing');
     };
     const onMove = (e: MouseEvent) => {
       if (!dragging) {
         hoverId = hitTestNode(e.clientX, e.clientY);
+        const hoveredNode = hoverId ? layoutNodes.current.get(hoverId) : undefined;
+        if (hoveredNode) hoverRef.current?.show(hoveredNode.id, hoveredNode.networkIdentity, e.clientX, e.clientY);
+        else hoverRef.current?.hide();
         setCursor(hoverId ? 'pointer' : 'grab');
         return;
       }
@@ -374,11 +502,21 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
     const onUp = (e: MouseEvent) => {
       if (e.button !== 0) return;
       dragging = false;
-      // Plain click (no drag) on a node toggles pin.
+      // Plain click (no drag) on a node opens the inspector; Shift-click keeps the
+      // original fast pin toggle. Inspecting is the more common intent and pinning
+      // is still one click away inside the popup, so nothing is lost by making the
+      // bare click do the more informative thing.
       if (!moved && hitId) {
-        const { isPined, addPinningRule, removePinningRule } = usePinStore.getState();
-        if (isPined(hitId)) removePinningRule(hitId);
-        else addPinningRule(hitId);
+        if (e.shiftKey) {
+          const { isPined, addPinningRule, removePinningRule } = usePinStore.getState();
+          if (isPined(hitId)) removePinningRule(hitId);
+          else addPinningRule(hitId);
+        } else {
+          useInspectorStore.getState().open(hitId, e.clientX, e.clientY);
+        }
+      } else if (!moved && !hitId) {
+        // Click on empty space dismisses the popup.
+        useInspectorStore.getState().close();
       }
       hitId = null;
       hoverId = hitTestNode(e.clientX, e.clientY);
@@ -388,6 +526,7 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       dragging = false;
       hitId = null;
       hoverId = null;
+      hoverRef.current?.hide();
       setCursor('grab');
     };
     const onWheel = (e: WheelEvent) => {
@@ -425,10 +564,13 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
   }, [layoutNodes, layoutEdges]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      style={{ width: '100%', height: '100%', display: 'block', background: 'black' }}
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        style={{ width: '100%', height: '100%', display: 'block', background: 'var(--surface-page)' }}
+      />
+      <CanvasNodeHover ref={hoverRef} />
+    </>
   );
 });
 

@@ -4,6 +4,7 @@ import { useSettingsStore } from './settingsStore';
 import { usePhysicsStore } from './physicsStore';
 import { usePinStore } from './pinStore';
 import { logger } from '../utils/logger';
+import { classifyNetworkName, preferMappedIdentity, type NetworkIdentity } from '../network/networkIdentity';
 
 // Types
 export interface Node {
@@ -17,6 +18,17 @@ export interface Node {
   packetSource?: 'real' | 'simulated' | string;
   packetColor?: string;
   ports: Set<number>;
+  /**
+   * Allow-listed syslog fields from the most recent flow that refreshed this node
+   * — i.e. the record that is keeping it on screen. Shown in the inspector popup.
+   * Replaced, not merged, on each refresh so it always reflects the latest record.
+   */
+  detail?: Record<string, string>;
+  /** Timestamp of the record `detail` came from, so the popup can show its age. */
+  detailAt?: number;
+  /** The peer address of that most recent flow, for popup context. */
+  detailPeer?: string;
+  networkIdentity: NetworkIdentity;
 }
 
 export interface Connection {
@@ -238,7 +250,12 @@ export const useNetworkStore = create<NetworkState>((set, get) => ({
         const updatedNodes = [...state.nodes];
         const existingNode = updatedNodes[nodeIndex];
         const mergedPorts = new Set([...(existingNode.ports || []), ...(node.ports || [])]);
-        updatedNodes[nodeIndex] = { ...existingNode, ...node, ports: mergedPorts };
+        updatedNodes[nodeIndex] = {
+          ...existingNode,
+          ...node,
+          ports: mergedPorts,
+          networkIdentity: preferMappedIdentity(existingNode.networkIdentity, node.networkIdentity),
+        };
         return { ...state, nodes: updatedNodes };
       } else {
         totalNodesAdded++;
@@ -267,6 +284,7 @@ export const useNetworkStore = create<NetworkState>((set, get) => ({
     const node: Node = {
       id,
       ...data,
+      networkIdentity: data.networkIdentity ?? classifyNetworkName(undefined),
       lastActive: now, // Set current time as lastActive
       ports: new Set(),
     };
@@ -323,6 +341,16 @@ export const useNetworkStore = create<NetworkState>((set, get) => ({
         if (eSrc) {
           eSrc.lastActive = src.lastActive;
           src.ports?.forEach(p => eSrc.ports.add(p));
+          // Refresh the inspector detail so it always describes the most recent
+          // record for this node, not the one that first created it. Guarded on
+          // presence: a flow without detail must not blank out a node's existing
+          // detail, otherwise the popup would flicker to empty between records.
+          if (src.detail) {
+            eSrc.detail = src.detail;
+            eSrc.detailAt = src.detailAt;
+            eSrc.detailPeer = src.detailPeer;
+          }
+          eSrc.networkIdentity = preferMappedIdentity(eSrc.networkIdentity, src.networkIdentity);
         } else {
           nodeById.set(src.id, { ...src, ports: new Set(src.ports) });
         }
@@ -331,6 +359,12 @@ export const useNetworkStore = create<NetworkState>((set, get) => ({
         if (eDst) {
           eDst.lastActive = dst.lastActive;
           dst.ports?.forEach(p => eDst.ports.add(p));
+          if (dst.detail) {
+            eDst.detail = dst.detail;
+            eDst.detailAt = dst.detailAt;
+            eDst.detailPeer = dst.detailPeer;
+          }
+          eDst.networkIdentity = preferMappedIdentity(eDst.networkIdentity, dst.networkIdentity);
         } else {
           nodeById.set(dst.id, { ...dst, ports: new Set(dst.ports) });
         }

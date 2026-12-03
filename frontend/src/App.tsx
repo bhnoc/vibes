@@ -10,11 +10,15 @@ import { logger } from './utils/logger'
 import { useWebSocketPinning } from './hooks/useWebSocketPinning'
 import { useThemeStore } from './stores/themeStore'
 import { useWindowStore } from './stores/windowStore'
+import { DEFAULT_BRAND_NAME, resolveBrandName, useSettingsStore } from './stores/settingsStore'
+import { buildLiveWebSocketUrl } from './utils/liveWebSocketUrl'
+import type { LiveCaptureMode } from './utils/liveWebSocketUrl'
 
 // Import critical components directly 
 import { RendererSelector } from './components/RendererSelector'
 import { CaptureContext } from './components/MinimalGraph'
 import { SettingsPanel } from './components/SettingsPanel' // Direct import
+import type { NetFlowHostAddress, NetFlowListenerStatus } from './components/SettingsPanel'
 import { UnifiedDebugPanel } from './components/UnifiedDebugPanel'
 import { PerformanceTestData } from './components/PerformanceTestData'
 // import { IPDebugPage } from './components/IPDebugPage'  // Using lazy loading instead
@@ -24,8 +28,10 @@ const StatsPanel = lazy(() => import('./components/StatsPanel').then(module => (
 const IPDebugPage = lazy(() => import('./components/IPDebugPage').then(module => ({ default: module.IPDebugPage })))
 
 import { CommandBar } from './components/CommandBar';
-import { NocHeader, NocStatusBar, PerformanceTestWindow } from './components/noc';
+import { NocHeader, NocStatusBar, NodeInspector, PerformanceTestWindow, ReplayBanner, ReplayPicker } from './components/noc';
+import { FeedStaleBanner } from './components/noc/FeedStaleBanner';
 import { ThemeLegend } from './components/ThemeLegend';
+import { useReplayStore, buildReplayWsUrl, clampReplaySpeed, replayDisplaySpeed } from './stores/replayStore';
 
 // Loading fallback
 const LoadingFallback = () => (
@@ -43,10 +49,17 @@ const LoadingFallback = () => (
   </div>
 )
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+
 export const App = memo(() => {
   // --- State Declarations ---
-  const [captureMode, setCaptureMode] = useState<'simulated' | 'real' | 'zeek' | 'waiting'>('simulated');
+  const [captureMode, setCaptureMode] = useState<LiveCaptureMode>('syslog');
   const [zeekTcpAddr, setZeekTcpAddr] = useState<string>(':4777');
+  const [netflowAddresses, setNetflowAddresses] = useState<NetFlowHostAddress[]>([]);
+  const [netflowBindIP, setNetflowBindIP] = useState<string>('0.0.0.0');
+  const [netflowPort, setNetflowPort] = useState<number>(2055);
+  const [netflowStatus, setNetflowStatus] = useState<NetFlowListenerStatus | null>(null);
+  const [netflowBusy, setNetflowBusy] = useState(false);
   const [interfaces, setInterfaces] = useState<{ name: string; description: string }[]>([]);
   const [selectedInterface, setSelectedInterface] = useState<string>('');
   const [currentRenderer, setCurrentRenderer] = useState('canvas');
@@ -55,6 +68,7 @@ export const App = memo(() => {
   const [performanceTestData, setPerformanceTestData] = useState({ enabled: false, nodeCount: 0, connectionCount: 0 });
   const { showSettings, showDebug, showLegend, toggleSettings, toggleDebug, toggleLegend } = useWindowStore();
   const [showPerfTest, setShowPerfTest] = useState(false);
+  const [serverBrandName, setServerBrandName] = useState(DEFAULT_BRAND_NAME);
 
   useEffect(() => {
     if (captureMode === 'waiting') {
@@ -67,6 +81,38 @@ export const App = memo(() => {
   const { clearNetwork } = useNetworkStore()
   const { setSize } = useSizeStore()
   const { themeKey } = useThemeStore()
+  const brandNameOverride = useSettingsStore(state => state.brandNameOverride)
+  const brandName = resolveBrandName(brandNameOverride, serverBrandName)
+
+  // Archive replay (docs/REPLAY.md). `replayActive` is false on every host without
+  // -replay-dir, which is the production default, so the live path below is
+  // untouched there and ReplayPicker renders nothing at all.
+  const replayActive = useReplayStore(s => s.active)
+  const replayPatternId = useReplayStore(s => s.patternId)
+  const replaySpeedRequest = useReplayStore(s => s.speed)
+  const replayMaxSpeed = useReplayStore(s => s.catalog?.max_speed)
+  const loadReplayCatalog = useReplayStore(s => s.loadCatalog)
+
+  // Fetch the preset menu once on load. A failure leaves catalog null, i.e. the
+  // picker stays hidden — a replay-menu outage must not degrade the live UI.
+  useEffect(() => {
+    loadReplayCatalog()
+  }, [loadReplayCatalog])
+
+  useEffect(() => {
+    void fetch('/api/status')
+      .then(async response => {
+        if (!response.ok) return;
+
+        const payload: unknown = await response.json();
+        if (isRecord(payload) && typeof payload.brand_name === 'string') {
+          setServerBrandName(payload.brand_name);
+        }
+      })
+      .catch(() => {
+        logger.warn('Unable to load server branding; using the default site name.');
+      });
+  }, [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', themeKey);
@@ -89,21 +135,39 @@ export const App = memo(() => {
     // make every remote viewer try their OWN machine — the exact bug we hit.
     const wsBase = `${proto}://${window.location.host}`;
 
-    if (captureMode === 'real') {
-      if (selectedInterface) {
-        return `${wsBase}/ws?interface=${selectedInterface}`;
-      }
-      return `${wsBase}/ws`;
+    // Archive replay, when the viewer has picked it. Checked before the live
+    // selector so turning replay on actually switches the socket; turning it off
+    // falls straight back through to the default source below.
+    //
+    // The emitted parameter set is exactly {replay, pattern, replay_speed} —
+    // buildReplayWsUrl is the only place that constructs it, and adding to that
+    // set is prohibited (see stores/replayStore.ts). Speed is clamped here so the
+    // URL matches what the picker showed; the server clamps authoritatively.
+    //
+    // An unknown max_speed clamps to 1.0 rather than to the 500 default. This is
+    // unreachable in practice — replayActive requires a catalog — but if it ever
+    // happened, asking for slow is a visibly wrong readout, while asking for fast
+    // would be a request we had no basis to make.
+    if (replayActive) {
+      return buildReplayWsUrl(wsBase, replayPatternId, clampReplaySpeed(replaySpeedRequest, replayMaxSpeed ?? 0))
     }
-    if (captureMode === 'zeek') {
-      const addr = zeekTcpAddr.trim() || ':4777';
-      return `${wsBase}/ws?zeek_tcp=${encodeURIComponent(addr)}`;
+
+    // Plain /ws: the server decides. With -syslog-enable it yields streamed
+    // syslog; otherwise simulated data. It can never yield live NIC capture on a
+    // locked-down host.
+    return buildLiveWebSocketUrl(wsBase, captureMode);
+  }, [captureMode, replayActive, replayPatternId, replaySpeedRequest, replayMaxSpeed]);
+
+  // Switching between live and history must not blend the two datasets in one
+  // graph. Clearing on every wsUrl change also covers preset-to-preset switches.
+  const lastWsUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastWsUrlRef.current !== null && lastWsUrlRef.current !== wsUrl) {
+      clearPackets();
+      clearNetwork();
     }
-    if (captureMode === 'simulated') {
-      return `${wsBase}/ws`;
-    }
-    return null;
-  }, [captureMode, selectedInterface, zeekTcpAddr]);
+    lastWsUrlRef.current = wsUrl;
+  }, [wsUrl, clearPackets, clearNetwork]);
 
   // Handle hash-based routing
   useEffect(() => {
@@ -139,159 +203,36 @@ export const App = memo(() => {
     return () => clearInterval(id);
   }, [])
   
-  // Check URL on initial load to see if real capture was requested
+  // NOTE: this used to read a `?ws=...interface=<nic>` parameter off the page URL
+  // and switch itself into live NIC capture on load. That is removed: on a public
+  // host it let anyone hand out a link that made the server capture and broadcast
+  // its own traffic. The capture source is fixed server-side now.
   useEffect(() => {
     if (initialLoad) {
-      const url = new URL(window.location.href);
-      const wsParam = url.searchParams.get('ws');
-      
-      if (wsParam && wsParam.includes('interface=')) {
-        const interfacePart = wsParam.split('interface=')[1];
-        const interfaceName = interfacePart.split('&')[0]; // Handle any additional params
-        
-        logger.log(`🔍 Initial load detected interface request: ${interfaceName}`);
-        setCaptureMode('real');
-        setSelectedInterface(interfaceName);
-      }
-      
       setInitialLoad(false);
     }
   }, [initialLoad]);
   
-  // Fetch available network interfaces
-  useEffect(() => {
-    // Only fetch interfaces if we're in real mode
-    if (captureMode !== 'real') return;
-    
-    const fetchInterfaces = async () => {
-      try {
-        logger.log("Fetching interfaces...");
-        
-        // Add timeout to prevent hanging
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        
-        try {
-          // First try with regular CORS mode
-          // Use dynamic API base URL
-          const apiBaseUrl = getApiBaseUrl();
-          const response = await fetch(`${apiBaseUrl}/api/interfaces`, {
-            headers: {
-              'Accept': 'application/json'
-            },
-            signal: controller.signal
-          });
-          
-          clearTimeout(timeoutId);
-          logger.log("API Response status:", response.status);
-          
-          if (!response.ok) {
-            throw new Error(`API returned status ${response.status}`);
-          }
-          
-          const rawData = await response.json();
-          logger.log("Received interfaces (raw):", rawData);
-          
-          if (!Array.isArray(rawData) || rawData.length === 0) {
-            logger.warn("API returned empty or invalid interface list, using fallback interfaces");
-            setFallbackInterfaces();
-            return;
-          }
-          
-          // Process the data from a successful response
-          processInterfaceData(rawData);
-          
-        } catch (fetchError) {
-          logger.error('Fetch operation failed:', fetchError);
-          
-          // Check if this is a CORS error specifically
-          if (fetchError instanceof TypeError && fetchError.message.includes('Failed to fetch')) {
-            logger.warn("CORS error detected - attempting fallback method");
-            
-            // Create a hidden div to show CORS error
-            const corsError = document.createElement('div');
-            corsError.style.display = 'none';
-            corsError.id = 'cors-error';
-            corsError.textContent = 'CORS error: Backend server needs Access-Control-Allow-Origin headers';
-            document.body.appendChild(corsError);
-            
-            // Use fallback interfaces for now
-            setFallbackInterfaces();
-            
-            // Display a more helpful error message for developers
-            const backendUrl = getApiBaseUrl();
-            logger.error(`
-              ⚠️ CORS CONFIGURATION REQUIRED:
-              The backend server at ${backendUrl} needs to be configured to allow requests
-              from the frontend origin (${window.location.origin}).
-              
-              Backend needs to add these headers to API responses:
-              Access-Control-Allow-Origin: ${window.location.origin}
-              Access-Control-Allow-Methods: GET, POST
-              Access-Control-Allow-Headers: Content-Type
-            `);
-          } else {
-            // Other fetch error
-            setFallbackInterfaces();
-          }
-        }
-      } catch (error) {
-        logger.error('Failed to fetch interfaces:', error);
-        setFallbackInterfaces();
-      }
-    };
-    
-    // Helper to process interface data
-    const processInterfaceData = (rawData: any[]) => {
-      try {
-        // Map API response (uppercase fields) to the format our component expects (lowercase fields)
-        const formattedData = rawData.map((iface: any) => ({
-          name: iface.Name,
-          description: iface.Description || iface.Name // Use Name as fallback if Description is empty
-        }));
-        
-        logger.log("Formatted interfaces:", formattedData);
-        
-        // Always include "any" interfaces option if not present
-        if (!formattedData.some(iface => iface.name === 'any')) {
-          formattedData.unshift({ 
-            name: 'any', 
-            description: 'All Interfaces (Recommended)'
-          });
-        }
-        
-        if (formattedData.length === 0) {
-          logger.warn("No interfaces after formatting, using fallback interfaces");
-          setFallbackInterfaces();
-          return;
-        }
-        
-        setInterfaces(formattedData);
-      } catch (err) {
-        logger.error("Error processing interface data:", err);
-        setFallbackInterfaces();
-      }
-    };
-    
-    // Provide fallback interfaces if API fails
-    const setFallbackInterfaces = () => {
-      const fallbackList = [
-        { name: "any", description: "All Interfaces (Recommended)" },
-        { name: "eth0", description: "Ethernet Adapter (Fallback)" },
-        { name: "wlan0", description: "Wireless Adapter (Fallback)" },
-        { name: "lo", description: "Loopback Interface (Fallback)" }
-      ];
-      logger.log("Setting fallback interfaces:", fallbackList);
-      setInterfaces(fallbackList);
-    };
-    
-    fetchInterfaces();
-  }, [captureMode]);
+  // The capture-source control plane is NOT contacted by this build.
+  //
+  // These effects used to GET /api/interfaces and /api/netflow/addresses (which
+  // enumerate this host's NIC names and internal IPs) and poll
+  // /api/netflow/status. They are removed because the source is fixed to streamed
+  // syslog: there is no interface to choose and no listener to manage, and a
+  // public viewer should never be able to trigger host enumeration. The backend
+  // refuses these routes outright under -lockdown-capture-sources.
+
   
   logger.log(`🌐 WebSocket URL updated: ${wsUrl || 'none - waiting for settings'} (mode: ${captureMode}, interface: ${selectedInterface})`);
 
-  const { status, error, captureMode: actualCaptureMode, sendMessage } = useWebSocket(wsUrl);
+  const { status, error, captureMode: actualCaptureMode, replay: replayInfo, sendMessage } = useWebSocket(wsUrl);
   useWebSocketPinning(sendMessage);
+
+  // Server-confirmed replay. Preferred over the local `replayActive` flag for
+  // labelling: it means the server actually started the archive source, so the
+  // HISTORY banner can never appear over live traffic (or vice versa) because of a
+  // pending reconnect.
+  const isReplaying = actualCaptureMode === 'syslog_replay' || replayInfo !== null;
 
   // Auto-enable fallback simulation if WebSocket is unavailable / blocked while in simulated mode
   useEffect(() => {
@@ -311,21 +252,32 @@ export const App = memo(() => {
     const serverUiMode =
       actualCaptureMode === 'zeek_conn'
         ? 'zeek'
-        : actualCaptureMode === 'unknown' || actualCaptureMode === 'waiting'
-          ? null
-          : (actualCaptureMode as 'simulated' | 'real');
+        : actualCaptureMode === 'netflow_v9'
+          ? 'netflow'
+          : actualCaptureMode === 'streamed_syslog'
+            ? 'syslog'
+            // syslog_replay maps to null deliberately: it is not one of the UI
+            // capture-source values (there is no such selector to switch to), and
+            // letting it reach the 'simulated' | 'real' cast below would label
+            // history as one of those. The replay banner and the header chip are
+            // driven by `isReplaying` instead.
+            : actualCaptureMode === 'syslog_replay' ||
+                actualCaptureMode === 'unknown' ||
+                actualCaptureMode === 'waiting'
+              ? null
+              : (actualCaptureMode as 'simulated' | 'real');
     // Only update if this is not a user-initiated change and there's a meaningful difference
     if (
       serverUiMode !== null &&
       serverUiMode !== captureMode &&
       !userInitiatedChangeRef.current
     ) {
-      // Don't let hook "simulated" (reconnect/error) stomp an explicit Zeek selection before server mode arrives
-      if (captureMode === 'zeek' && serverUiMode === 'simulated') {
+      // Don't let hook "simulated" (reconnect/error) stomp an explicit Zeek/NetFlow selection before server mode arrives
+      if ((captureMode === 'zeek' || captureMode === 'netflow' || captureMode === 'syslog') && serverUiMode === 'simulated') {
         return;
       }
       logger.log(`📡 Server reported capture mode: ${actualCaptureMode}, updating local state`);
-      setCaptureMode(serverUiMode === 'zeek' ? 'zeek' : serverUiMode);
+      setCaptureMode(serverUiMode);
     }
   }, [actualCaptureMode, captureMode]);
   
@@ -348,17 +300,23 @@ export const App = memo(() => {
   // Update title to show capture mode
   useEffect(() => {
     if (actualCaptureMode === 'real') {
-      document.title = 'Network Visualizer - REAL CAPTURE';
+      document.title = `${brandName} - REAL CAPTURE`;
     } else if (actualCaptureMode === 'simulated') {
-      document.title = 'Network Visualizer - SIMULATION';
+      document.title = `${brandName} - SIMULATION`;
     } else if (actualCaptureMode === 'zeek_conn') {
-      document.title = 'Network Visualizer - ZEEK CONN';
+      document.title = `${brandName} - ZEEK CONN`;
+    } else if (actualCaptureMode === 'netflow_v9') {
+      document.title = `${brandName} - NETFLOW V9`;
+    } else if (actualCaptureMode === 'syslog_replay') {
+      // The browser tab is often the only visible label on a wall display with the
+      // window behind something else, so it says HISTORY too.
+      document.title = `${brandName} - ARCHIVE REPLAY (HISTORY)`;
     } else {
-      document.title = 'Network Visualizer';
+      document.title = brandName;
     }
-  }, [actualCaptureMode]);
+  }, [actualCaptureMode, brandName]);
   
-  const handleCaptureModeChange = (mode: 'simulated' | 'real' | 'zeek') => {
+  const handleCaptureModeChange = (mode: 'simulated' | 'real' | 'zeek' | 'netflow' | 'syslog') => {
     logger.log("🔄 User switching mode to:", mode);
     
     // Prevent multiple rapid calls
@@ -380,7 +338,16 @@ export const App = memo(() => {
       userInitiatedChangeRef.current = false;
     }, 2000);
   }
-  
+
+  // NetFlow listener control is removed from this build. It used to POST
+  // /api/netflow/start, which makes the server net.ListenUDP() on a
+  // caller-supplied bind IP and port - i.e. a public viewer could open a UDP
+  // socket on this host. The backend refuses these routes under
+  // -lockdown-capture-sources; these stubs exist only to satisfy the
+  // SettingsPanel props contract and intentionally do nothing.
+  const handleNetflowStart = async () => { /* disabled: capture control locked down */ };
+  const handleNetflowStop = async () => { /* disabled: capture control locked down */ };
+
   const handleInterfaceSelect = (iface: string) => {
     logger.log("🔌 Interface selected:", iface);
     
@@ -411,6 +378,14 @@ export const App = memo(() => {
     }, 2000);
   }
 
+  // Off / back to live. Only turns replay off — it does NOT pick a capture source,
+  // so the socket falls back to whatever this deployment's default is and the
+  // server stays the authority on what that means.
+  const handleBackToLive = () => {
+    logger.log('🔴 Leaving archive replay, returning to the default live source');
+    useReplayStore.getState().backToLive();
+  };
+
   // Handler for unified debug panel test mode changes
   const handleTestModeChange = (enabled: boolean, nodeCount: number, connectionCount: number) => {
     setPerformanceTestData({ enabled, nodeCount, connectionCount });
@@ -424,7 +399,7 @@ export const App = memo(() => {
   // Simplified error handling - fall back to simulation only if not user-initiated
   useEffect(() => {
     if (status === 'error' && 
-        (captureMode === 'real' || captureMode === 'zeek') && 
+        (captureMode === 'real' || captureMode === 'zeek' || captureMode === 'netflow') && 
         !userInitiatedChangeRef.current) {
       logger.log('🔄 Capture failed, falling back to simulation mode');
       setCaptureMode('simulated');
@@ -448,17 +423,22 @@ export const App = memo(() => {
         captureMode:
           actualCaptureMode === 'zeek_conn'
             ? 'zeek'
-            : actualCaptureMode === 'real' || actualCaptureMode === 'simulated'
-              ? actualCaptureMode
-              : captureMode,
+            : actualCaptureMode === 'netflow_v9'
+              ? 'netflow'
+              : actualCaptureMode === 'real' || actualCaptureMode === 'simulated'
+                ? actualCaptureMode
+                : captureMode,
         captureInterface: selectedInterface 
       }}>
         {/* Black Hat NOC Header */}
         <NocHeader
+          brandName={brandName}
           currentRoute={currentRoute}
           status={status}
           error={error}
           captureMode={captureMode}
+          replayActive={isReplaying}
+          replaySpeed={replayDisplaySpeed(replayInfo)}
           showSettings={showSettings}
           onToggleSettings={() => toggleSettings()}
           showDebug={showDebug}
@@ -466,7 +446,15 @@ export const App = memo(() => {
           showLegend={showLegend}
           onToggleLegend={() => toggleLegend()}
         />
-        
+
+        {/* HISTORY banner. Renders nothing unless the server confirmed replay. */}
+        <ReplayBanner active={isReplaying} info={replayInfo} onBackToLive={handleBackToLive} />
+        {!isReplaying && <FeedStaleBanner />}
+
+        {/* Hot-pattern menu. Renders nothing unless /api/replay/patterns said
+          * available:true, which is false on the live production host. */}
+        <ReplayPicker />
+
         {/* Conditionally render content based on route */}
         {currentRoute === 'debug' ? (
           <IPDebugPage />
@@ -481,6 +469,8 @@ export const App = memo(() => {
           <div className="sidebar">
             <div className="sidebar-section">
               <SettingsPanel 
+                brandName={brandName}
+                serverBrandName={serverBrandName}
                 captureMode={captureMode}
                 onCaptureModeChange={handleCaptureModeChange} 
                 interfaces={interfaces}
@@ -488,6 +478,15 @@ export const App = memo(() => {
                 onInterfaceSelect={handleInterfaceSelect}
                 zeekTcpAddr={zeekTcpAddr}
                 onZeekTcpAddrChange={setZeekTcpAddr}
+                netflowAddresses={netflowAddresses}
+                netflowBindIP={netflowBindIP}
+                onNetflowBindIPChange={setNetflowBindIP}
+                netflowPort={netflowPort}
+                onNetflowPortChange={setNetflowPort}
+                netflowStatus={netflowStatus}
+                netflowBusy={netflowBusy}
+                onNetflowStart={handleNetflowStart}
+                onNetflowStop={handleNetflowStop}
                 wsPreviewUrl={wsUrl}
                 onMinimize={() => toggleSettings(false)}
               />
@@ -529,6 +528,9 @@ export const App = memo(() => {
         <ThemeLegend isOpen={showLegend} onMinimize={() => toggleLegend(false)} />
         
         <NocStatusBar status={status} error={error} />
+
+        {/* Node detail popup. Renders nothing until a node is clicked. */}
+        <NodeInspector />
       </CaptureContext.Provider>
     </div>
   )

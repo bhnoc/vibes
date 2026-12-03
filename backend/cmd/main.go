@@ -33,6 +33,7 @@ const (
 
 var (
 	addr        = flag.String("addr", ":8080", "http service address")
+	brandName   = flag.String("brand-name", "vibes", "site name shown in the header and browser tab")
 	iface       = flag.String("iface", "", "network interface to capture (empty for simulated data)")
 	pcapFile    = flag.String("pcap", "", "path to PCAP file for replay mode")
 	replaySpeed = flag.Float64("speed", 1.0, "replay speed multiplier (1.0 = real-time, 2.0 = 2x speed)")
@@ -45,6 +46,35 @@ var (
 	dumpcapBufferMB   = flag.Int("dumpcap-buffer-mb", 1024, "dumpcap kernel buffer size in MB (-B)")
 	zeekTCPListen = flag.String("zeek-tcp", "", "default listen address for Zeek conn.log JSON over TCP (e.g. :4777); used when WebSocket connects with zeek_tcp=1")
 	corsOrigin    = flag.String("cors-origin", "*", "allowed origin(s) for CORS (default: all, comma-separated list for multiple)")
+	lockdownCaptureSources = flag.Bool("lockdown-capture-sources", false,
+		"refuse client capture-source selection except curated replay (interface/pcap/zeek_tcp/netflow/dumpcap -> 403). "+
+			"Intended for public hosts: prevents a viewer causing live NIC capture of host traffic")
+	lockdownAllowOperatorCapture = flag.Bool("lockdown-allow-operator-capture", false,
+		"with -lockdown-capture-sources, still serve the operator's own -iface / -pcap / -dumpcap to plain /ws "+
+			"(a venue box on a tap). Viewer-supplied selectors stay refused, and capture failure never falls back to simulation")
+	syslogEnable    = flag.Bool("syslog-enable", false, "start the streamed FortiOS syslog poller at startup (required for ws?syslog=1)")
+	syslogURL       = flag.String("syslog-url", "", "upstream endpoint for streamed FortiOS syslog ingest (required with -syslog-enable)")
+	syslogInterval  = flag.Duration("syslog-interval", capture.DefaultSyslogInterval, "upstream poll interval (jittered +/-25%)")
+	syslogLimit     = flag.Int("syslog-limit", capture.DefaultSyslogLimit, "records requested per poll (upstream caps at 500)")
+	s3RawBucket    = flag.String("s3-raw-bucket", "", "S3 bucket for gzipped raw upstream JSON archives (empty disables)")
+	s3ParsedBucket = flag.String("s3-parsed-bucket", "", "S3 bucket for gzipped parsed NDJSON packet archives (empty disables)")
+	s3ZeekBucket   = flag.String("s3-zeek-bucket", "", "S3 bucket containing Zeek conn logs; when set, S3 Zeek is the default WebSocket source")
+	s3ZeekPrefix   = flag.String("s3-zeek-prefix", "", "key prefix above the YYYY-MM-DD/ folders in -s3-zeek-bucket (e.g. EVENT/); empty = bucket root")
+	s3Prefix       = flag.String("s3-prefix", "", "optional key prefix for S3 archive objects")
+	s3Region       = flag.String("s3-region", "", "AWS region for S3 operations (empty: resolve from AWS_REGION / EC2 IMDS)")
+	// --- archived-syslog replay (see internal/capture/syslog_replay.go) ---
+	//
+	// The archive location is OPERATOR-ONLY and deliberately has no client-facing
+	// equivalent. A client-supplied path would be an arbitrary server-side file read,
+	// and a client-supplied *source* would reintroduce exactly what
+	// -lockdown-capture-sources exists to prevent. A viewer can influence only which
+	// curated preset to apply and how fast to play it back.
+	replayDir            = flag.String("replay-dir", "", "directory of archived FortiOS syslog JSONL[.gz] to make replayable (empty disables replay)")
+	replayFile           = flag.String("replay-file", "", "comma-separated archive file(s) to replay; takes precedence over -replay-dir")
+	replaySpeedDefault   = flag.Float64("replay-speed", 60.0, "default archive replay speed multiplier (60 = one archive minute per wall second)")
+	replayMaxClientSpeed = flag.Float64("replay-max-speed", 500.0, "upper bound a client may request via ws?replay_speed= (server default is unaffected)")
+	replayLoopFlag       = flag.Bool("replay-loop", false, "restart the archive from the beginning when exhausted (wall-display mode)")
+	hotPatternsFile      = flag.String("hot-patterns", "", "path to hot-patterns.json; enables ws?replay=1&pattern=<id> and /api/replay/patterns")
 	upgrader    = websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
 			if *corsOrigin == "*" {
@@ -67,7 +97,31 @@ var (
 	// dumpcapManager is the global launched-and-supervised dumpcap process, set in main()
 	// when -dumpcap -launch-dumpcap are both given. nil otherwise (e.g. externally-run dumpcap).
 	dumpcapManager *capture.DumpcapManager
+
+	// replayPaths is the resolved, operator-fixed archive file list. Empty means
+	// replay is unavailable and ?replay=1 is a 400. Written once in main() before
+	// the listener starts, read-only afterwards.
+	replayPaths []string
+	// hotPatterns is the curated preset menu, loaded once at startup. Presets are
+	// validated (unknown filter keys are a hard error) at load time rather than at
+	// request time, so a malformed file fails loudly on boot instead of silently
+	// widening a viewer's filter later.
+	hotPatterns    []capture.HotPattern
+	hotPatternByID = map[string]capture.HotPattern{}
+	// activeReplay is the most recent replay capture, exposed read-only via
+	// /api/replay/status. It intentionally survives disconnect so an operator can
+	// read the final counters of a finished run.
+	activeReplay atomic.Pointer[capture.SyslogReplayCapture]
+	s3ZeekManager *capture.S3ZeekManager
 )
+
+func statusBrandName(value string) string {
+	characters := []rune(value)
+	if len(characters) > 64 {
+		return string(characters[:64])
+	}
+	return value
+}
 
 type Client struct {
 	conn          *websocket.Conn
@@ -97,7 +151,7 @@ func (manager *ClientManager) signalModeChangeLocked() {
 	manager.modeChanged = make(chan struct{})
 }
 
-func (manager *ClientManager) getActiveCaptureChannel() (<-chan *capture.Packet, <-chan struct{}, string) {
+func (manager *ClientManager) getActiveCaptureChannel(liveCapture capture.PacketCapture, liveMode string) (<-chan *capture.Packet, <-chan struct{}, string) {
 	manager.stateMutex.RLock()
 	defer manager.stateMutex.RUnlock()
 
@@ -105,8 +159,8 @@ func (manager *ClientManager) getActiveCaptureChannel() (<-chan *capture.Packet,
 	if manager.timeWindowProcessor != nil && manager.currentCaptureMode == "time_window" {
 		return manager.timeWindowProcessor.GetPacketChannel(), modeChanged, "time_window"
 	}
-	if manager.originalCapture != nil {
-		return manager.originalCapture.GetPacketChannel(), modeChanged, manager.currentCaptureMode
+	if liveCapture != nil {
+		return liveCapture.GetPacketChannel(), modeChanged, liveMode
 	}
 	return nil, modeChanged, ""
 }
@@ -222,7 +276,194 @@ func (manager *ClientManager) Start() {
 	}
 }
 
+// lockedDownCaptureParams are the query parameters that select a capture SOURCE
+// other than streamed syslog. Under -lockdown-capture-sources every one of these
+// is refused outright.
+//
+// `interface` is the dangerous one and the reason this exists: it makes the server
+// run live packet capture on its OWN NIC and stream the result to whoever is
+// connected. On a public, unauthenticated host that broadcasts our VPC/host
+// traffic - private IPs, internal flows, anything transiting the interface - to
+// anonymous viewers. `pcap`/`storage` read server-side files, `zeek_tcp` and
+// `netflow` make the server bind listening ports, and `dumpcap` shells out to an
+// external capture process.
+//
+// Archived-syslog replay is deliberately NOT in this list. Its source is the same
+// FortiOS syslog the host already serves, parsed by the same classifier behind the
+// same 45-key privacy allow-list — it reads no NIC, binds no port, and spawns no
+// process. A viewer can pick a curated preset and a playback speed; it cannot pick
+// a file. See replayPathParams below for the part that stays forbidden.
+var lockedDownCaptureParams = []string{
+	"interface", "pcap", "speed", "zeek_tcp", "netflow", "dumpcap", "storage", "hunt",
+}
+
+// replayPathParams are rejected ALWAYS, lockdown or not. No client may name a file
+// for the server to read; the archive set is fixed by -replay-dir/-replay-file at
+// startup. These names exist here only so that if someone later wires one of them
+// into the handler, the request is refused before it reaches the filesystem.
+var replayPathParams = []string{
+	"replay_dir", "replay_file", "replay_path", "replay_paths", "archive", "archive_dir",
+}
+
+// enforceReplayPathLockdown refuses any attempt to name an archive path over the
+// wire. Returns true if the request was rejected.
+func enforceReplayPathLockdown(w http.ResponseWriter, r *http.Request) bool {
+	for key := range r.URL.Query() {
+		folded := strings.ToLower(strings.TrimSpace(key))
+		for _, blocked := range replayPathParams {
+			if folded == blocked {
+				log.Printf("🔒 refused client-supplied archive path parameter %q from %s", key, r.RemoteAddr)
+				http.Error(w,
+					"403 - the replay archive is fixed by the server; clients may select a preset and speed only",
+					http.StatusForbidden)
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// enforceCaptureLockdown rejects any request that carries a capture-source
+// selector while -lockdown-capture-sources is set. It returns true if the
+// request was rejected and the caller must stop.
+//
+// This deliberately DUPLICATES the reverse proxy's allow-list. The proxy is one
+// config edit away from being wrong, and anything that reaches 127.0.0.1:8080
+// directly (a future local process, an SSH tunnel, a misconfigured bind) bypasses
+// it entirely. The app must refuse on its own so the proxy is never the only
+// thing between a public viewer and our NIC traffic.
+//
+// Matching is case-insensitive on the parameter NAME: Go's url.Values is
+// case-sensitive, so a bare Get("interface") would miss "?INTERFACE=eth0". We
+// therefore fold every supplied key rather than trusting exact-case lookups.
+func enforceCaptureLockdown(w http.ResponseWriter, r *http.Request) bool {
+	if !*lockdownCaptureSources {
+		return false
+	}
+	for key := range r.URL.Query() {
+		folded := strings.ToLower(strings.TrimSpace(key))
+		for _, blocked := range lockedDownCaptureParams {
+			if folded == blocked {
+				log.Printf("🔒 lockdown: refused capture-source parameter %q from %s", key, r.RemoteAddr)
+				http.Error(w,
+					"403 - capture source selection is disabled on this host; streamed syslog is the only available source",
+					http.StatusForbidden)
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// buildReplayCapture constructs an archived-syslog replay source for this request.
+// It returns nil after writing an HTTP error if the request cannot be served.
+//
+// The split of authority here is the whole point:
+//   - PATHS come from replayPaths, resolved at startup from -replay-dir/-replay-file.
+//     Nothing in r can influence them.
+//   - FILTER comes from a curated preset looked up by id in hotPatternByID. An unknown
+//     id is a 404, never an empty filter — falling through to "no filter" on a typo
+//     would replay the entire archive when the viewer asked for one narrow pattern.
+//   - SPEED is the only free-form number a client supplies, clamped to
+//     [replayMinSpeed, -replay-max-speed] by us and again by the capture itself.
+func buildReplayCapture(w http.ResponseWriter, r *http.Request) capture.PacketCapture {
+	if len(replayPaths) == 0 {
+		http.Error(w,
+			"replay=1 requires the server to be started with -replay-dir or -replay-file",
+			http.StatusBadRequest)
+		return nil
+	}
+
+	cfg := capture.ReplayConfig{
+		Paths: replayPaths,
+		Speed: *replaySpeedDefault,
+		Loop:  *replayLoopFlag,
+	}
+
+	patternID := strings.TrimSpace(r.URL.Query().Get("pattern"))
+	if patternID != "" {
+		p, ok := hotPatternByID[patternID]
+		if !ok {
+			http.Error(w, "unknown replay pattern id; see /api/replay/patterns", http.StatusNotFound)
+			return nil
+		}
+		filter, err := p.ToFilter()
+		if err != nil {
+			// Presets are validated at startup, so reaching here means the loaded set
+			// and the converter disagree — a server bug, not client input.
+			log.Printf("❌ hot pattern %q failed to convert at request time: %v", patternID, err)
+			http.Error(w, "replay pattern is not usable on this server", http.StatusInternalServerError)
+			return nil
+		}
+		cfg.Filter = filter
+		log.Printf("🎞️ replay: pattern %q (%s) requested by %s", p.ID, p.Title, r.RemoteAddr)
+	}
+
+	if sp := strings.TrimSpace(r.URL.Query().Get("replay_speed")); sp != "" {
+		v, err := strconv.ParseFloat(sp, 64)
+		if err != nil || v <= 0 {
+			http.Error(w, "replay_speed must be a positive number", http.StatusBadRequest)
+			return nil
+		}
+		maxSpeed := *replayMaxClientSpeed
+		if maxSpeed <= 0 {
+			maxSpeed = 1.0
+		}
+		if v > maxSpeed {
+			v = maxSpeed
+		}
+		cfg.Speed = v
+	}
+
+	rc := capture.NewSyslogReplayCapture(cfg)
+	activeReplay.Store(rc)
+	return rc
+}
+
+// lockdownOperatorSources applies the second lockdown gate. Viewer selectors were
+// already refused by enforceCaptureLockdown, so the interface / pcap / dumpcap
+// values reaching here come from the operator's own flags. By default lockdown
+// clears them (a cloud host's NIC carries the host's own traffic). With
+// allowOperator (a venue box on a tap) they are the point, so they are kept.
+// zeek_tcp is only ever a viewer selector and stays refused.
+func lockdownOperatorSources(allowOperator bool, iface, pcap, zeekAddr string, dumpcap bool) (string, string, bool) {
+	if allowOperator {
+		return iface, pcap, zeekAddr != ""
+	}
+	return "", "", zeekAddr != "" || dumpcap
+}
+
+// simulatedFallbackAllowed: under lockdown, live and pcap capture fail loudly
+// instead of quietly showing synthetic traffic on a public screen.
+func simulatedFallbackAllowed(lockdown bool, captureMode string) bool {
+	if !lockdown {
+		return true
+	}
+	return captureMode != "real" && captureMode != "pcap_replay"
+}
+
+func defaultCaptureSystem() (capture.PacketCapture, string) {
+	if *s3ZeekBucket != "" {
+		return capture.NewS3ZeekCapture(), capture.CaptureModeS3ZeekConn
+	}
+	if *syslogEnable {
+		return capture.NewStreamedSyslogCapture(), capture.CaptureModeStreamedSyslog
+	}
+	return capture.NewSimulatedCapture(), "simulated"
+}
+
 func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
+	// FIRST, before any selector is parsed: refuse capture-source selection when
+	// the host is locked down. Everything below this line is unreachable for a
+	// locked-down request carrying a source selector.
+	if enforceCaptureLockdown(w, r) {
+		return
+	}
+	// Unconditional: an archive path is never a client input, on any host.
+	if enforceReplayPathLockdown(w, r) {
+		return
+	}
+
 	ifaceName := r.URL.Query().Get("interface")
 	pcapParam := r.URL.Query().Get("pcap")
 	speedParam := r.URL.Query().Get("speed")
@@ -280,16 +521,95 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	if selectedPcapFile != "" {
+	netflowParam := r.URL.Query().Get("netflow")
+	wantNetflow := netflowParam == "1" || netflowParam == "true" || strings.EqualFold(netflowParam, "v9")
+
+	// The selector is `syslog=1` (aliases: "true", "syslog"). The legacy "hope"
+	// alias is dropped along with the old `hunt` parameter name.
+	syslogParam := r.URL.Query().Get("syslog")
+	wantSyslog := syslogParam == "1" || syslogParam == "true" || strings.EqualFold(syslogParam, "syslog")
+
+	// A stale `?hunt=1` URL must FAIL LOUDLY rather than fall through to the
+	// -syslog-enable default-source branch (or worse, simulated data) and let a
+	// viewer mistake synthetic traffic for live conference traffic. `hunt` is now
+	// reserved for a possible future search/query feature.
+	if r.URL.Query().Has("hunt") {
+		http.Error(w, "the 'hunt' parameter was renamed: use /ws?syslog=1", http.StatusBadRequest)
+		return
+	}
+
+	// Archived replay. Separate selector from `syslog` so a viewer (and the mode
+	// message they receive) can never confuse history with the live feed.
+	replayParam := r.URL.Query().Get("replay")
+	wantReplay := replayParam == "1" || replayParam == "true" || strings.EqualFold(replayParam, "replay")
+
+	// A pattern without replay=1 is a mistake worth failing on: silently ignoring it
+	// would connect the viewer to whatever the default source is and show them
+	// unfiltered traffic they would reasonably read as the pattern they picked.
+	if !wantReplay && r.URL.Query().Get("pattern") != "" {
+		http.Error(w, "pattern= requires replay=1", http.StatusBadRequest)
+		return
+	}
+	if wantReplay && wantSyslog {
+		http.Error(w, "choose one source: replay=1 (archive) or syslog=1 (live)", http.StatusBadRequest)
+		return
+	}
+
+	if wantSyslog && !*syslogEnable {
+		// The poller is a server-side facility started by -syslog-enable. A remote
+		// caller must never be able to spin up outbound polling, so this is a hard
+		// error rather than an implicit start.
+		http.Error(w, "syslog=1 requires the server to be started with -syslog-enable", http.StatusBadRequest)
+		return
+	}
+
+	// SECOND lockdown gate, immediately before the selection chain constructs any
+	// capture system. enforceCaptureLockdown() above already rejected client-supplied
+	// selectors; this closes the remaining hole, which comes from SERVER-SIDE flags:
+	// -iface / -pcap / -dumpcap / -zeek-tcp seed selectedInterface, selectedPcapFile
+	// etc. before we get here, so a locked-down host started with -iface eth0 would
+	// otherwise still build a RealCapture for a plain /ws with no query at all.
+	//
+	// This runs BEFORE construction on purpose: we must never call NewRealCapture()
+	// and then error out, because that risks opening a pcap handle on the NIC even
+	// briefly. Under lockdown the only reachable sources are operator-configured
+	// streams, curated replay, and simulation - never host capture.
+	if *lockdownCaptureSources {
+		var refused bool
+		selectedInterface, selectedPcapFile, refused = lockdownOperatorSources(
+			*lockdownAllowOperatorCapture, selectedInterface, selectedPcapFile, zeekAddr, *useDumpcap)
+		if refused {
+			log.Printf("🔒 lockdown: refusing non-syslog capture source (zeek=%q dumpcap=%v) from %s",
+				zeekAddr, *useDumpcap, r.RemoteAddr)
+			http.Error(w,
+				"403 - capture source selection is disabled on this host; only operator-configured sources are available",
+				http.StatusForbidden)
+			return
+		}
+	}
+
+	if wantReplay {
+		captureSystem = buildReplayCapture(w, r)
+		if captureSystem == nil {
+			return // buildReplayCapture already wrote the error
+		}
+		captureMode = capture.CaptureModeSyslogReplay
+	} else if selectedPcapFile != "" {
 		config := capture.PCAPReplayConfig{
 			FilePath:    selectedPcapFile,
 			ReplaySpeed: selectedReplaySpeed,
 		}
 		captureSystem = capture.NewPCAPReplayCapture(config)
 		captureMode = "pcap_replay"
+	} else if wantSyslog {
+		captureSystem = capture.NewStreamedSyslogCapture()
+		captureMode = capture.CaptureModeStreamedSyslog
 	} else if zeekAddr != "" {
 		captureSystem = capture.NewZeekConnJSONCapture(zeekAddr)
 		captureMode = "zeek_conn"
+	} else if wantNetflow {
+		captureSystem = capture.NewNetFlowV9Capture()
+		captureMode = "netflow_v9"
 	} else if *useDumpcap {
 		captureSystem = capture.NewDumpcapTailer(*dumpcapDir)
 		captureMode = "dumpcap"
@@ -297,8 +617,7 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 		captureSystem = capture.NewRealCapture(selectedInterface)
 		captureMode = "real"
 	} else {
-		captureSystem = capture.NewSimulatedCapture()
-		captureMode = "simulated"
+		captureSystem, captureMode = defaultCaptureSystem()
 	}
 
 	// Try to start the capture with fallback handling
@@ -311,6 +630,23 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 		// asked for real packets, and a silent switch to sim would hide a broken capture.
 		log.Printf("❌ dumpcap capture start failed: %v", err)
 		http.Error(w, fmt.Sprintf("dumpcap capture failed: %v", err), http.StatusInternalServerError)
+		return
+	} else if err != nil && captureMode == capture.CaptureModeSyslogReplay {
+		// Same reasoning, and it matters more here: someone replaying the conference
+		// archive is looking at history to draw conclusions from it. Falling back to
+		// synthetic traffic would hand them fabricated data labelled as a real capture.
+		log.Printf("❌ syslog replay start failed: %v", err)
+		http.Error(w, fmt.Sprintf("archive replay failed: %v", err), http.StatusInternalServerError)
+		return
+	} else if err != nil && captureMode == capture.CaptureModeS3ZeekConn {
+		log.Printf("S3 Zeek capture start failed: %v", err)
+		http.Error(w, fmt.Sprintf("S3 Zeek capture failed: %v", err), http.StatusInternalServerError)
+		return
+	} else if err != nil && !simulatedFallbackAllowed(*lockdownCaptureSources, captureMode) {
+		// A public screen fed by a tap must show "capture failed", never synthetic
+		// traffic that looks live.
+		log.Printf("❌ %s capture start failed under lockdown: %v", captureMode, err)
+		http.Error(w, fmt.Sprintf("%s capture failed: %v", captureMode, err), http.StatusInternalServerError)
 		return
 	} else if err != nil {
 		log.Printf("Failed to start %s capture: %v", captureMode, err)
@@ -337,6 +673,22 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 			log.Printf("*** 🔥 PCAP REPLAY ACTIVE: %s (%.2fx speed) ***", selectedPcapFile, selectedReplaySpeed)
 		case "zeek_conn":
 			log.Printf("*** 🦅 ZEEK CONN JSON (TCP) ACTIVE: ingest %s ***", zeekAddr)
+		case "netflow_v9":
+			st := capture.GetNetFlowManager().Status()
+			log.Printf("*** 🌊 NETFLOW V9 ACTIVE (listener %s on %s) ***", st.State, st.ListenAddr)
+		case capture.CaptureModeStreamedSyslog:
+			st := capture.GetSyslogManager().Status()
+			log.Printf("*** 🎯 STREAMED SYSLOG (FortiOS) ACTIVE (poller %s, cursor %s) ***", st.State, st.Cursor)
+		case capture.CaptureModeSyslogReplay:
+			if rc := activeReplay.Load(); rc != nil {
+				st := rc.Status()
+				log.Printf("*** 🎞️ SYSLOG ARCHIVE REPLAY ACTIVE (%d file(s), %.4gx, filtered=%v) ***",
+					st.Files, st.Speed, st.Filtered)
+			}
+		case capture.CaptureModeS3ZeekConn:
+			st := s3ZeekManager.Status()
+			log.Printf("S3 Zeek conn ingest active (state=%s lag=%ds errors=%d subscribers=%d)",
+				st.State, st.LagSeconds, st.Errors, st.SubscriberCount)
 		case "simulated":
 			log.Printf("*** 🎮 SIMULATION ACTIVE (synthetic traffic) ***")
 		}
@@ -360,6 +712,32 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 
 	// Send mode information to the client
 	var modeMessage []byte
+	nfStatus := capture.GetNetFlowManager().Status()
+
+	// In replay mode, selectedReplaySpeed is the PCAP -speed flag (default 1.0) and
+	// has nothing to do with archive playback. Reporting it would tell a viewer "1x"
+	// while the archive actually runs at 200x, so the UI's clock and progress would
+	// both be wrong. Report the replay capture's own speed, plus the preset it is
+	// playing, so the client can label the view honestly as history rather than live.
+	replayInfo := map[string]interface{}{}
+	if captureMode == capture.CaptureModeSyslogReplay {
+		if rc := activeReplay.Load(); rc != nil {
+			st := rc.Status()
+			selectedReplaySpeed = st.Speed
+			replayInfo["speed"] = st.Speed
+			replayInfo["files"] = st.Files
+			replayInfo["filtered"] = st.Filtered
+			replayInfo["archive_start"] = st.ArchiveStart
+			replayInfo["loop"] = *replayLoopFlag
+			if id := strings.TrimSpace(r.URL.Query().Get("pattern")); id != "" {
+				if p, ok := hotPatternByID[id]; ok {
+					replayInfo["pattern_id"] = p.ID
+					replayInfo["pattern_title"] = p.Title
+					replayInfo["pattern_severity"] = p.Severity
+				}
+			}
+		}
+	}
 	if captureFailed {
 		// Send error message with fallback info
 		modeMessage, _ = json.Marshal(map[string]interface{}{
@@ -369,6 +747,8 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 			"pcapFile": selectedPcapFile,
 			"replaySpeed": selectedReplaySpeed,
 			"zeek_tcp": zeekAddr,
+			"netflow": nfStatus,
+			"replay": replayInfo,
 			"error": true,
 			"errorMsg": captureErrorMsg,
 			"requestedMode": originalMode,
@@ -382,6 +762,8 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 			"pcapFile": selectedPcapFile,
 			"replaySpeed": selectedReplaySpeed,
 			"zeek_tcp": zeekAddr,
+			"netflow": nfStatus,
+			"replay": replayInfo,
 		})
 	}
 	client.send <- modeMessage
@@ -404,7 +786,7 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 			var packet *capture.Packet
 			var packetReceived bool
 			
-			packetChan, modeChanged, _ := manager.getActiveCaptureChannel()
+			packetChan, modeChanged, activeMode := manager.getActiveCaptureChannel(captureSystem, captureMode)
 			if packetChan == nil {
 				time.Sleep(10 * time.Millisecond)
 				continue
@@ -420,7 +802,18 @@ func (manager *ClientManager) HandleWebSocket(w http.ResponseWriter, r *http.Req
 			}
 			
 			if packetReceived && packet != nil {
-				if manager.isIPPinned(packet.Src) || manager.isIPPinned(packet.Dst) || rand.Intn(10) < 9 { // Send 90% of packets instead of 50%
+				// Sampling exists to protect slow clients from live-interface /
+				// pcap-replay rates, which can run orders of magnitude above what a
+				// browser canvas can draw. streamed_syslog is the opposite problem:
+				// upstream delivers ~300 records every ~18-21s, so the pacer is
+				// already starved between bursts and dropping 1-in-10 only widens
+				// the dead windows. Send everything in this mode; the saturation
+				// `default:` branch below still protects against a genuinely slow
+				// client, so removing the cap cannot block the forwarder.
+				sampled := activeMode == capture.CaptureModeStreamedSyslog ||
+					activeMode == capture.CaptureModeS3ZeekConn ||
+					rand.Intn(10) < 9 // other modes: send 90%
+				if manager.isIPPinned(packet.Src) || manager.isIPPinned(packet.Dst) || sampled {
 					if packetJSON, err := packet.ToJSON(); err == nil {
 						select {
 						case client.send <- packetJSON:
@@ -708,6 +1101,224 @@ func (manager *ClientManager) handleSeekToTime(msg map[string]interface{}, clien
 	log.Printf("🎯 Seek complete!")
 }
 
+// startSyslogIngest wires up the HOPE NOC FortiOS syslog poller and its optional S3
+// archiver, then starts polling. Every failure here is non-fatal: archiving is
+// best-effort and the visualization must keep working without AWS (which is also how
+// this runs locally, where there are no S3 credentials at all).
+func startSyslogIngest() {
+	var archiver *capture.S3Archiver
+	if *s3RawBucket != "" || *s3ParsedBucket != "" {
+		uploader, err := capture.NewAWSS3Uploader(context.Background(), *s3Region)
+		if err != nil {
+			// No credentials/region (e.g. local dev) — degrade to no archiving.
+			log.Printf("⚠️ S3 archiving unavailable (%v) — continuing without archiving", err)
+		} else {
+			archiver = capture.NewS3Archiver(capture.S3ArchiveConfig{
+				RawBucket:    *s3RawBucket,
+				ParsedBucket: *s3ParsedBucket,
+				Prefix:       *s3Prefix,
+				Uploader:     uploader,
+			})
+			if err := archiver.Start(); err != nil {
+				log.Printf("⚠️ S3 archiver start failed (%v) — continuing without archiving", err)
+				archiver = nil
+			}
+		}
+	}
+
+	if strings.TrimSpace(*syslogURL) == "" {
+		log.Fatalf("-syslog-enable needs -syslog-url (your event's NOC API endpoint)")
+	}
+	mgr := capture.ConfigureSyslogManager(capture.SyslogConfig{
+		URL:      *syslogURL,
+		Interval: *syslogInterval,
+		Limit:    *syslogLimit,
+		Archiver: archiver,
+	})
+	if err := mgr.Start(); err != nil {
+		log.Printf("⚠️ syslog ingest start failed: %v", err)
+		return
+	}
+	log.Printf("🎯 streamed syslog ingest enabled (connect WebSocket with ?syslog=1; status at /api/syslog/status)")
+}
+
+// replayCORS mirrors main()'s local CORS closure. It is duplicated rather than
+// shared because registerReplayEndpoints must be callable from a test with its own
+// mux, and main()'s closure is not reachable from there.
+func replayCORS(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+}
+
+// registerReplayEndpoints installs the two read-only replay routes on mux.
+//
+// Both are served even under -lockdown-capture-sources: neither can start, stop, or
+// reconfigure anything, and together they expose only preset metadata and counters.
+// There is deliberately no POST counterpart — the archive set, the loop flag, and
+// the preset file are server flags, and remote reconfiguration of a public host is
+// exactly what the lockdown exists to prevent.
+func registerReplayEndpoints(mux *http.ServeMux) {
+	// The hot-pattern menu. Preset ids, titles, and the measured record counts from
+	// the offline analysis. The Filter maps are included so the UI can show what a
+	// preset actually selects rather than asking the viewer to trust a label, but
+	// they are only ever interpreted server-side.
+	mux.HandleFunc("/api/replay/patterns", func(w http.ResponseWriter, r *http.Request) {
+		replayCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// Content-Type must be explicit. Without it Go sniffs the body and sends
+		// text/plain, and because this host also sends X-Content-Type-Options:
+		// nosniff, a browser fetch().json() can refuse to parse its own 200.
+		w.Header().Set("Content-Type", "application/json")
+		// Never nil: an absent menu must marshal as [] so a UI iterating the list
+		// renders "no presets" instead of crashing on a null.
+		out := hotPatterns
+		if out == nil {
+			out = []capture.HotPattern{}
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"available":     len(replayPaths) > 0,
+			"archive_files": len(replayPaths),
+			"default_speed": *replaySpeedDefault,
+			"max_speed":     *replayMaxClientSpeed,
+			"patterns":      out,
+		})
+	})
+
+	// Replay progress. Deliberately omits archive file PATHS — a public viewer has no
+	// business learning the server's directory layout — and reports only counters,
+	// speed, and the archive-relative clock.
+	mux.HandleFunc("/api/replay/status", func(w http.ResponseWriter, r *http.Request) {
+		replayCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]interface{}{
+			"available":     len(replayPaths) > 0,
+			"archive_files": len(replayPaths),
+		}
+		if rc := activeReplay.Load(); rc != nil {
+			st := rc.Status()
+			st.CurrentFile = filepath.Base(st.CurrentFile) // strip the directory
+			resp["status"] = st
+		}
+		json.NewEncoder(w).Encode(resp)
+	})
+}
+
+// resolveReplaySources turns -replay-file / -replay-dir and -hot-patterns into the
+// process-wide replayPaths and hotPatterns. Any error is fatal at boot on purpose:
+// an operator who typed a wrong archive directory should find out immediately, not
+// when the first viewer clicks a preset.
+func resolveReplaySources() error {
+	switch {
+	case *replayFile != "":
+		// -replay-file wins over -replay-dir so an operator can pin one window
+		// without moving files around.
+		for _, part := range strings.Split(*replayFile, ",") {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			replayPaths = append(replayPaths, p)
+		}
+		if len(replayPaths) == 0 {
+			return fmt.Errorf("-replay-file was given but listed no usable paths")
+		}
+	case *replayDir != "":
+		found, err := capture.DiscoverArchives(*replayDir)
+		if err != nil {
+			return err
+		}
+		replayPaths = found
+	}
+
+	if *hotPatternsFile != "" {
+		pats, err := capture.LoadHotPatterns(*hotPatternsFile)
+		if err != nil {
+			return err
+		}
+		// Convert every preset now. ToFilter() rejects unknown filter keys, and a key
+		// we silently ignored would WIDEN the filter — a viewer asking for one
+		// suspicious host would get the whole archive and have no way to tell.
+		for _, p := range pats {
+			if _, err := p.ToFilter(); err != nil {
+				return fmt.Errorf("hot pattern %q: %w", p.ID, err)
+			}
+		}
+		hotPatterns = pats
+		for _, p := range pats {
+			hotPatternByID[p.ID] = p
+		}
+	}
+
+	switch {
+	case len(replayPaths) > 0:
+		log.Printf("🎞️ archive replay enabled: %d file(s), default %.4gx (connect ws?replay=1; status at /api/replay/status)",
+			len(replayPaths), *replaySpeedDefault)
+		if len(hotPatterns) > 0 {
+			log.Printf("🎯 %d hot pattern(s) loaded (ws?replay=1&pattern=<id>; menu at /api/replay/patterns)", len(hotPatterns))
+		} else {
+			log.Printf("ℹ️ no -hot-patterns file: replay works unfiltered, but the preset menu is empty")
+		}
+	case len(hotPatterns) > 0:
+		// Presets with nothing to replay is almost certainly a missing flag, and a
+		// UI would show a full menu whose every entry 400s.
+		log.Printf("⚠️ -hot-patterns loaded (%d) but no -replay-dir/-replay-file: ?replay=1 will be refused", len(hotPatterns))
+	}
+	return nil
+}
+
+func statusHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	dumpcapStatus := map[string]interface{}{
+		"mode_enabled":   *useDumpcap,
+		"launch_enabled": *launchDumpcap,
+	}
+	if dumpcapManager != nil {
+		s := dumpcapManager.Status()
+		dumpcapStatus["running"] = s.Running
+		dumpcapStatus["pid"] = s.PID
+		dumpcapStatus["restarts"] = s.Restarts
+		dumpcapStatus["last_error"] = s.LastError
+	}
+	replayStatus := map[string]interface{}{
+		"available":     len(replayPaths) > 0,
+		"archive_files": len(replayPaths),
+		"patterns":      len(hotPatterns),
+	}
+	if rc := activeReplay.Load(); rc != nil {
+		st := rc.Status()
+		st.CurrentFile = filepath.Base(st.CurrentFile)
+		replayStatus["status"] = st
+	}
+	s3ZeekStatus := map[string]interface{}{"enabled": s3ZeekManager != nil}
+	if s3ZeekManager != nil {
+		s3ZeekStatus["status"] = s3ZeekManager.Status()
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"brand_name": statusBrandName(*brandName),
+		"dumpcap":    dumpcapStatus,
+		"netflow":    capture.GetNetFlowManager().Status(),
+		"syslog":     capture.GetSyslogManager().Status(),
+		"replay":     replayStatus,
+		"s3_zeek":    s3ZeekStatus,
+	})
+}
+
 func main() {
 	flag.Parse()
 
@@ -724,6 +1335,9 @@ func main() {
 		fmt.Println("  PCAP replay:        go run main.go -pcap /path/to/file.pcap")
 		fmt.Println("  PCAP replay 2x:     go run main.go -pcap /path/to/file.pcap -speed 2.0")
 		fmt.Println("  Zeek conn JSON:     go run main.go -zeek-tcp :4777   # then ws://.../ws?zeek_tcp=1")
+		fmt.Println("  Streamed syslog:    go run main.go -syslog-enable  # then ws://.../ws?syslog=1")
+		fmt.Println("  Archive replay:     go run main.go -replay-dir /data/archive -hot-patterns hot-patterns.json")
+		fmt.Println("                      # then ws://.../ws?replay=1  or  ws?replay=1&pattern=<id>&replay_speed=120")
 		fmt.Println("  Custom port:        go run main.go -addr :9090")
 		fmt.Println("  Time windows:       go run main.go -storage /data/pcaps")
 		fmt.Println()
@@ -744,6 +1358,34 @@ func main() {
 	}
 
 	log.Printf("🔥 Starting VIBES Backend Server")
+
+	if *s3ZeekBucket != "" {
+		s3ZeekManager = capture.ConfigureS3ZeekManager(capture.S3ZeekConfig{
+			Bucket: *s3ZeekBucket,
+			Prefix: *s3ZeekPrefix,
+			Region: *s3Region,
+		})
+		if err := s3ZeekManager.Start(); err != nil {
+			log.Fatalf("S3 Zeek ingest startup failed: %v", err)
+		}
+		log.Printf("S3 Zeek ingest started (state=%s)", s3ZeekManager.Status().State)
+	}
+
+	// -syslog-enable starts the upstream FortiOS poller. This must stay next to the
+	// replay resolve below, not be replaced by it: replay reads the archive on disk,
+	// the poller feeds the live stream and the S3 archiver that produces that archive.
+	// They are independent sources and a host serving both needs both started.
+	if *syslogEnable {
+		startSyslogIngest()
+	}
+
+	// Resolve the replay archive ONCE, here, before the listener accepts anything.
+	// Doing it at startup rather than per-request means (a) a bad path is a loud boot
+	// failure instead of a runtime 500 discovered by a viewer, and (b) replayPaths is
+	// immutable for the process lifetime, so no request can grow the file set.
+	if err := resolveReplaySources(); err != nil {
+		log.Fatalf("❌ replay archive unusable: %v", err)
+	}
 
 	if *zeekTCPListen != "" {
 		if err := capture.EnsureZeekListener(*zeekTCPListen); err != nil {
@@ -805,6 +1447,8 @@ func main() {
 		log.Printf("📡 Real Capture Mode: interface %s", *iface)
 	} else if *zeekTCPListen != "" {
 		log.Printf("🦅 Zeek TCP ingest default: %s (connect WebSocket with ?zeek_tcp=1 or ?zeek_tcp=%s)", *zeekTCPListen, *zeekTCPListen)
+	} else if *s3ZeekBucket != "" {
+		log.Printf("S3 Zeek conn ingest is the default WebSocket source")
 	} else {
 		log.Printf("🎮 Simulation Mode: generating synthetic traffic")
 	}
@@ -813,7 +1457,49 @@ func main() {
 	go manager.Start()
 
 	http.HandleFunc("/ws", manager.HandleWebSocket)
-	http.HandleFunc("/api/interfaces", func(w http.ResponseWriter, r *http.Request) {
+
+	// Capture-control REST plane. Under -lockdown-capture-sources these routes are
+	// replaced with a flat 403 and their real handlers are NEVER REGISTERED, so the
+	// code that would enumerate NICs or bind a socket is unreachable rather than
+	// merely guarded.
+	//
+	// Why these specifically:
+	//   /api/netflow/start      -> net.ListenUDP on a CALLER-CHOSEN bind IP + port.
+	//                              A public caller could open a UDP socket on this host.
+	//   /api/interfaces         -> enumerates local NIC names.
+	//   /api/netflow/addresses  -> enumerates local IPs (internal VPC addressing).
+	//
+	// A reverse-proxy deny is not sufficient: it does not protect anything that
+	// reaches 127.0.0.1:8080 directly, and it is one config edit away from being
+	// wrong. The refusal below happens before any work, so no socket is bound and
+	// no addressing is read even for a request that gets this far.
+	if *lockdownCaptureSources {
+		denied := func(w http.ResponseWriter, r *http.Request) {
+			log.Printf("🔒 lockdown: refused capture-control endpoint %s from %s", r.URL.Path, r.RemoteAddr)
+			http.Error(w,
+				"403 - capture control is disabled on this host; only operator-configured sources are available",
+				http.StatusForbidden)
+		}
+		for _, p := range []string{
+			"/api/interfaces",
+			"/api/netflow/addresses",
+			"/api/netflow/start",
+			"/api/netflow/stop",
+		} {
+			http.HandleFunc(p, denied)
+		}
+		log.Printf("🔒 capture-source lockdown ACTIVE: only operator-configured sources are available; " +
+			"interface/pcap/zeek_tcp/netflow/dumpcap selection and the NetFlow control plane are refused")
+	}
+
+	registerIfUnlocked := func(pattern string, h func(http.ResponseWriter, *http.Request)) {
+		if *lockdownCaptureSources {
+			return // already served by the flat 403 above
+		}
+		http.HandleFunc(pattern, h)
+	}
+
+	registerIfUnlocked("/api/interfaces", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		interfaces, err := capture.ListInterfaces()
 		if err != nil {
@@ -823,23 +1509,114 @@ func main() {
 		json.NewEncoder(w).Encode(interfaces)
 	})
 
-	http.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+	writeCORS := func(w http.ResponseWriter) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		dumpcapStatus := map[string]interface{}{
-			"mode_enabled":   *useDumpcap,
-			"launch_enabled": *launchDumpcap,
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	}
+
+	registerIfUnlocked("/api/netflow/addresses", func(w http.ResponseWriter, r *http.Request) {
+		writeCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
 		}
-		if dumpcapManager != nil {
-			s := dumpcapManager.Status()
-			dumpcapStatus["running"] = s.Running
-			dumpcapStatus["pid"] = s.PID
-			dumpcapStatus["restarts"] = s.Restarts
-			dumpcapStatus["last_error"] = s.LastError
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		addrs, err := capture.ListHostAddresses()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		json.NewEncoder(w).Encode(addrs)
+	})
+
+	http.HandleFunc("/api/netflow/status", func(w http.ResponseWriter, r *http.Request) {
+		writeCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		json.NewEncoder(w).Encode(capture.GetNetFlowManager().Status())
+	})
+
+	// Read-only syslog ingest status. This server is public and unauthenticated, so there
+	// is deliberately NO start/stop/reconfigure counterpart: the poller is controlled
+	// only by the -syslog-enable server flag. SyslogStatus also omits the upstream URL and
+	// all request headers, so nothing connection-related is echoed to callers.
+	http.HandleFunc("/api/syslog/status", func(w http.ResponseWriter, r *http.Request) {
+		writeCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		st := capture.GetSyslogManager().Status()
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"dumpcap": dumpcapStatus,
+			"enabled": *syslogEnable,
+			"status":  st,
 		})
 	})
+
+	registerReplayEndpoints(http.DefaultServeMux)
+
+	registerIfUnlocked("/api/netflow/start", func(w http.ResponseWriter, r *http.Request) {
+		writeCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			IP   string `json:"ip"`
+			Port int    `json:"port"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid JSON body (need ip, port)", http.StatusBadRequest)
+			return
+		}
+		if req.Port == 0 {
+			req.Port = 2055
+		}
+		if err := capture.GetNetFlowManager().Start(req.IP, req.Port); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"error":  err.Error(),
+				"status": capture.GetNetFlowManager().Status(),
+			})
+			return
+		}
+		json.NewEncoder(w).Encode(capture.GetNetFlowManager().Status())
+	})
+
+	registerIfUnlocked("/api/netflow/stop", func(w http.ResponseWriter, r *http.Request) {
+		writeCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		_ = capture.GetNetFlowManager().Stop()
+		json.NewEncoder(w).Encode(capture.GetNetFlowManager().Status())
+	})
+
+	http.HandleFunc("/api/status", statusHandler)
 
 	// Serve the built frontend from ./public with SPA fallback: real asset
 	// files (JS/CSS/favicon) are served directly; any other path returns
@@ -889,6 +1666,11 @@ func main() {
 		manager.timeWindowProcessor.Stop()
 	}
 	manager.stateMutex.Unlock()
+
+	_ = capture.GetNetFlowManager().Stop()
+	if s3ZeekManager != nil {
+		_ = s3ZeekManager.Stop()
+	}
 
 	log.Println("Server exited cleanly")
 }

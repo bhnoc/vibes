@@ -27,15 +27,29 @@ const (
 
 // Packet represents a network packet
 type Packet struct {
-	Type      string `json:"type"`
-	Src       string `json:"src"`
-	Dst       string `json:"dst"`
-	SrcPort   int    `json:"src_port"` // Source port number
-	DstPort   int    `json:"dst_port"` // Destination port number
-	Size      int    `json:"size"`
-	Protocol  string `json:"protocol"`
-	Timestamp int64  `json:"timestamp"`
-	Source    string `json:"source"` // "real", "simulated", or "pcap_replay"
+	Type       string `json:"type"`
+	Src        string `json:"src"`
+	Dst        string `json:"dst"`
+	SrcPort    int    `json:"src_port"` // Source port number
+	DstPort    int    `json:"dst_port"` // Destination port number
+	Size       int    `json:"size"`
+	Protocol   string `json:"protocol"`
+	Timestamp  int64  `json:"timestamp"`
+	Source     string `json:"source"` // "real", "simulated", or "pcap_replay"
+	SrcNetwork string `json:"srcNetwork,omitempty"`
+	DstNetwork string `json:"dstNetwork,omitempty"`
+
+	// Detail carries a small, explicitly allow-listed set of human-readable
+	// fields from the originating log record, so the UI can show "why is this
+	// node on screen" when a node is inspected. Omitted entirely when empty so
+	// packets from other capture modes are unchanged on the wire.
+	//
+	// This is deliberately NOT the whole record. The FortiOS feed carries 115
+	// distinct keys including client MAC addresses and DNS query names; see
+	// fortiOSDetailFields for what is included and why the rest is not.
+	Detail map[string]string `json:"detail,omitempty"`
+
+	placementDuration time.Duration
 }
 
 // ToJSON converts a packet to JSON

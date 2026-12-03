@@ -1,0 +1,41 @@
+# Line endings: PRESERVE, do not normalise.
+#
+# This repository is genuinely mixed. 44 tracked files were authored on Windows
+# and are CRLF in history (most of frontend/src, backend/cmd/main.go,
+# internal/capture/netflow*.go, the .ps1/.bat installers); everything added since
+# is LF. Both states are committed and correct.
+#
+# `* text=auto` would be the usual advice and is WRONG here: it would rewrite all
+# 44 CRLF files to LF on the next commit that touches them, producing exactly the
+# whole-file phantom diffs this file exists to prevent. One such incident already
+# made a 251-line change to backend/cmd/main.go appear as 2225 lines changed, and
+# a later 349-line change to the same file needed a byte-level CRLF-preserving
+# patch script to stay reviewable.
+#
+# So: disable conversion entirely. Each file keeps the endings it already has,
+# an editor that respects .gitattributes will not "helpfully" convert on save,
+# and a diff is the size of the actual change. Normalising the tree is a
+# defensible thing to do someday, but it is a deliberate one-commit sweep with no
+# other changes in it — not a side effect of unrelated work.
+
+* -text
+
+# Binary, so no one is tempted to diff or convert them.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.gz    binary
+*.zip   binary
+*.pcap  binary
+*.pcapng binary
+
+# Generated: collapse in diffs and don't count toward language stats. Still
+# reviewed on purpose when it changes — note that a macOS `npm install` prunes
+# the @esbuild/linux-* optional binaries, so a lockfile diff that only removes
+# platform packages is a pruning artifact and must not be committed.
+frontend/package-lock.json linguist-generated=true -diff

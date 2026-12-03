@@ -14,7 +14,13 @@ const CAPTURE_SOURCE_LABELS: Record<string, { label: string; level: 'ok' | 'info
   real: { label: 'LIVE INTERFACE', level: 'ok' },
   simulated: { label: 'SIMULATION GENERATOR', level: 'info' },
   zeek: { label: 'ZEEK SENSOR STREAM', level: 'info' },
+  netflow: { label: 'NETFLOW V9 COLLECTOR', level: 'info' },
   pcap_replay: { label: 'PCAP REPLAY', level: 'info' },
+  streamed_syslog: { label: 'STREAMED SYSLOG', level: 'ok' },
+  // The packet `source` field the replay engine stamps on every record. Level is
+  // 'critical' so the strip agrees with the header chip and the banner: nothing on
+  // screen should read as 'ok'/live while the data is history.
+  syslog_replay: { label: 'ARCHIVE REPLAY — HISTORY', level: 'critical' },
 };
 
 /**
@@ -22,13 +28,18 @@ const CAPTURE_SOURCE_LABELS: Record<string, { label: string; level: 'ok' | 'info
  */
 export const NocStatusBar = memo(({ error }: NocStatusBarProps) => {
   const { nodes, connections } = useNetworkStore();
-  const { packets } = usePacketStore();
+  const { packets, totalPacketsSeen } = usePacketStore();
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
 
   const latestSource = packets.length ? packets[packets.length - 1].source : undefined;
   const sourceInfo = latestSource
     ? (CAPTURE_SOURCE_LABELS[latestSource] || { label: latestSource.toUpperCase(), level: 'info' as const })
-    : { label: '— NO SOURCE DATA', level: 'waiting' as const };
+    : totalPacketsSeen > 0
+      // We have received data this session; the rolling window is just empty
+      // right now because upstream delivers in ~18-21s bursts. Saying "NO SOURCE
+      // DATA" here reads as a failure when nothing is actually wrong.
+      ? { label: 'STREAM IDLE — AWAITING BURST', level: 'info' as const }
+      : { label: '— NO SOURCE DATA', level: 'waiting' as const };
 
   return (
     <footer
@@ -84,7 +95,7 @@ export const NocStatusBar = memo(({ error }: NocStatusBarProps) => {
               fontWeight: 700,
             }}
           >
-            {packets.length.toLocaleString()}
+            {totalPacketsSeen.toLocaleString()}
           </strong>
         </span>
 
@@ -120,6 +131,11 @@ export const NocStatusBar = memo(({ error }: NocStatusBarProps) => {
           <SeverityBadge level="critical" label={error} />
         ) : nodes.length > 0 ? (
           <SeverityBadge level="ok" label="ACTIVE STREAM" />
+        ) : totalPacketsSeen > 0 ? (
+          // Data has arrived this session, so the stream is not "waiting" — the
+          // graph is just empty at this instant between upstream bursts. Showing
+          // WAITING here is what made a healthy feed look dead.
+          <SeverityBadge level="info" label="ACTIVE STREAM — BETWEEN BURSTS" />
         ) : (
           <SeverityBadge level="waiting" label="WAITING" />
         )}
