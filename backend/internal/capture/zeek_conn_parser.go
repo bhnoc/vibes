@@ -117,9 +117,13 @@ func (header zeekTSVHeader) parseRow(line string) *Packet {
 	origBytes, origBytesOK := parseTSVNumber(value("orig_bytes"))
 	respBytes, respBytesOK := parseTSVNumber(value("resp_bytes"))
 	proto, protoOK := value("proto")
-	sourceNetwork, sourceNetworkOK := value("id.enrichment_all_orig.network_name")
-	destinationNetwork, destinationNetworkOK := value("id.enrichment_all_resp.network_name")
-	if !sourcePortOK || !destinationPortOK || !timestampOK || !origBytesOK || !respBytesOK || !protoOK || !sourceNetworkOK || !destinationNetworkOK {
+	// Network names are optional and named differently per sensor build: NCAE
+	// used the enrichment package's id.enrichment_all_*.network_name, Black Hat's
+	// sensor writes id.orig_network_name / id.resp_network_name. A file with
+	// neither still parses; the hosts are just unnamed.
+	sourceNetwork := firstZeekValue(value, "id.enrichment_all_orig.network_name", "id.orig_network_name")
+	destinationNetwork := firstZeekValue(value, "id.enrichment_all_resp.network_name", "id.resp_network_name")
+	if !sourcePortOK || !destinationPortOK || !timestampOK || !origBytesOK || !respBytesOK || !protoOK {
 		return nil
 	}
 
@@ -138,6 +142,17 @@ func (header zeekTSVHeader) parseRow(line string) *Packet {
 	service, _ := value("service")
 	setZeekConnDetail(packet, service, duration)
 	return packet
+}
+
+// firstZeekValue returns the first non-empty value among fields present in the
+// header ("" when none are).
+func firstZeekValue(value func(string) (string, bool), fields ...string) string {
+	for _, field := range fields {
+		if v, ok := value(field); ok && v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func parseTSVPort(raw string, present bool) (string, bool) {
