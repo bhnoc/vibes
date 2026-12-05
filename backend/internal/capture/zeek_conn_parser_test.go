@@ -158,3 +158,33 @@ func TestParseZeekConnLog_carriesServiceAndDurationInDetailForProjectiles(t *tes
 		t.Fatalf("json detail = %v", got)
 	}
 }
+
+// Black Hat Europe 2026's sensor: no id.enrichment_* columns at all, names in
+// id.orig_network_name / id.resp_network_name (empty at the time). The old
+// parser required the enrichment columns and dropped every row.
+func TestParseZeekConnLog_blackHatHeaderWithoutEnrichmentColumns(t *testing.T) {
+	header := strings.Join([]string{
+		`#separator \x09`, "#set_separator\t,", "#empty_field\t(empty)", "#unset_field\t-", "#path\tconn",
+		"#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tid.orig_network_name\tid.orig_network_ssid\tid.resp_network_name\tproto\tservice\tduration\torig_bytes\tresp_bytes",
+		"#types\ttime\tstring\taddr\tport\taddr\tport\tstring\tstring\tstring\tenum\tstring\tinterval\tcount\tcount",
+	}, "\n")
+	tsv := header + "\n" +
+		"1796488789.66\tCa1\t10.220.251.11\t59355\t203.0.113.4\t443\t-\t-\t-\ttcp\tssl\t1.5\t900\t4000\n" +
+		"1796488790.10\tCa2\t10.220.251.21\t49701\t172.16.16.16\t53\tattendee-wifi\tBHEU\tnoc-dns\tudp\tdns\t0.005\t90\t122"
+
+	packets := parseZeekConnLog(strings.NewReader(tsv))
+	if len(packets) != 2 {
+		t.Fatalf("packets = %d, want 2 (rows must not need enrichment columns)", len(packets))
+	}
+	if packets[0].SrcNetwork != "" || packets[0].DstNetwork != "" {
+		t.Fatalf("unset names should stay empty, got %q/%q", packets[0].SrcNetwork, packets[0].DstNetwork)
+	}
+	if packets[1].SrcNetwork != "attendee-wifi" || packets[1].DstNetwork != "noc-dns" {
+		t.Fatalf("Black Hat names = %q/%q", packets[1].SrcNetwork, packets[1].DstNetwork)
+	}
+
+	jsonPackets := parseZeekConnLog(strings.NewReader(`{"ts":1796488790.1,"id.orig_h":"10.0.0.1","id.orig_p":1,"id.resp_h":"10.0.0.2","id.resp_p":53,"proto":"udp","id.orig_network_name":"attendee-wifi","id.resp_network_name":"-"}`))
+	if len(jsonPackets) != 1 || jsonPackets[0].SrcNetwork != "attendee-wifi" || jsonPackets[0].DstNetwork != "" {
+		t.Fatalf("json = %+v", jsonPackets)
+	}
+}
