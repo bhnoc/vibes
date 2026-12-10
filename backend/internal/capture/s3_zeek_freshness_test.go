@@ -140,9 +140,6 @@ func TestS3ZeekManager_lateLandingUsesNearCadenceDuringAndAfterPlayback(t *testi
 	windowDuration := 20 * time.Second
 	expectedLanding := windowStart.Add(2*windowDuration + s3ZeekLandingDelay)
 	playbackStart := expectedLanding.Add(-25 * time.Second)
-	// The current window has just closed, so it first settles (one step) for
-	// late shards before playing.
-	playbackComplete := playbackStart.Add(s3ZeekSettleStep + windowDuration)
 	prefix := "NCAE/2026-11-11/"
 	current := prefix + "conn_20261111_10:00:00-10:00:20+0000.log.gz"
 	next := prefix + "conn_20261111_10:00:20-10:00:40+0000.log.gz"
@@ -183,8 +180,18 @@ func TestS3ZeekManager_lateLandingUsesNearCadenceDuringAndAfterPlayback(t *testi
 	if !started {
 		t.Fatal("late successor never started")
 	}
-	if delay := nextStart.Sub(playbackComplete); delay > 2*s3ZeekNearPollInterval+s3ZeekSettleStep {
-		t.Fatalf("successor start delay = %s, want <= two near polls plus one shard-settle step", delay)
+	// Both windows have just closed, so each settles first (placeholders are
+	// replaced in place). The successor may not start before its own minimum
+	// read age; from then (or from the current window finishing, if later) it
+	// must start within two near polls plus one settle step.
+	playbackComplete := startedAt[current].Add(windowDuration)
+	nextReady := windowStart.Add(2*windowDuration + s3ZeekMinReadAge)
+	earliest := playbackComplete
+	if nextReady.After(earliest) {
+		earliest = nextReady
+	}
+	if delay := nextStart.Sub(earliest); delay < 0 || delay > 2*s3ZeekNearPollInterval+s3ZeekSettleStep {
+		t.Fatalf("successor start delay = %s after %s, want within two near polls plus one shard-settle step", delay, earliest.Sub(windowStart))
 	}
 	if client.getCalls[current] != 1 || client.getCalls[next] != 1 {
 		t.Fatalf("get calls = %v, want each key once", client.getCalls)
@@ -192,10 +199,10 @@ func TestS3ZeekManager_lateLandingUsesNearCadenceDuringAndAfterPlayback(t *testi
 	clock.mu.Lock()
 	waits := append([]time.Duration(nil), clock.waits...)
 	clock.mu.Unlock()
-	// A just-closed window settles first (one step), then playback polls at the
-	// near cadence.
-	if len(waits) < 2 || waits[0] != s3ZeekSettleStep || waits[1] != 3*time.Second {
-		t.Fatalf("waits = %v, want one shard-settle step then near cadence during playback", waits)
+	// A just-closed window settles first (until its minimum read age), then
+	// playback polls at the near cadence.
+	if len(waits) < 2 || waits[0] < s3ZeekSettleStep || waits[1] != 3*time.Second {
+		t.Fatalf("waits = %v, want a shard-settle wait then near cadence during playback", waits)
 	}
 	for _, wait := range waits {
 		if wait <= 0 || wait > 30*time.Second {

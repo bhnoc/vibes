@@ -38,9 +38,11 @@ func (client *awsS3ZeekClient) ListObjectsV2(ctx context.Context, bucket, prefix
 	if err != nil {
 		return s3ZeekPage{}, fmt.Errorf("list objects: %w", err)
 	}
-	page := s3ZeekPage{Keys: make([]string, 0, len(output.Contents))}
+	page := s3ZeekPage{Keys: make([]string, 0, len(output.Contents)), Sizes: make(map[string]int64, len(output.Contents))}
 	for _, object := range output.Contents {
-		page.Keys = append(page.Keys, aws.ToString(object.Key))
+		key := aws.ToString(object.Key)
+		page.Keys = append(page.Keys, key)
+		page.Sizes[key] = aws.ToInt64(object.Size)
 	}
 	if aws.ToBool(output.IsTruncated) {
 		page.NextToken = aws.ToString(output.NextContinuationToken)

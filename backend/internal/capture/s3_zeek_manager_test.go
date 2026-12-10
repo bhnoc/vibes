@@ -355,7 +355,7 @@ func TestS3ZeekManager_waitsForLateShardsOfAJustClosedWindow(t *testing.T) {
 	manager := NewS3ZeekManager(s3ZeekTestConfig(client, clock))
 	object := s3ZeekObject{Key: window + ".log.gz", WindowStart: windowStart, WindowEnd: windowEnd}
 	for _, k := range early {
-		object.addShard(k, 0)
+		object.addShard(k, 0, 0)
 	}
 
 	_, settled, err := manager.readWindow(context.Background(), object)
@@ -386,5 +386,50 @@ func TestS3ZeekManager_doesNotWaitForAnOldWindow(t *testing.T) {
 	}
 	if waited := clock.Now().Sub(before); waited != 0 {
 		t.Fatalf("waited %s on an old window", waited)
+	}
+}
+
+// 2026-12-10 15:40Z, watched live: all seven shards appeared as ~1-2 KB
+// placeholders at +12s and were overwritten in place with ~5 MB files at
+// +30..+40s. Count never changed, so only size and age can tell.
+func TestS3ZeekManager_readsOverwrittenShardsNotPlaceholders(t *testing.T) {
+	windowStart := time.Date(2026, 12, 10, 15, 35, 0, 0, time.UTC)
+	windowEnd := windowStart.Add(5 * time.Minute)
+	prefix := "NCAE/2026-12-10/"
+	window := prefix + "conn_20261210_15:35:00-15:40:00+0000"
+	shard := func(n int) string { return fmt.Sprintf("%s-%d.log.gz", window, n) }
+	keys := []string{shard(1), shard(2)}
+	placeholder := gzipZeekRawFixture(t, standardZeekTSV())
+	full := func(n int) []byte {
+		return gzipZeekFixture(t, fmt.Sprintf("%d\t10.0.0.%d\t50000\t192.0.2.1\t443\tteam-1-lan\tWAN\ttcp\t10\t20", windowStart.Unix()+int64(n), n))
+	}
+	client := &fakeS3ZeekClient{
+		pages:   map[string]s3ZeekPage{window + "|": {Keys: keys, Sizes: map[string]int64{shard(1): 900, shard(2): 950}}},
+		objects: map[string][]byte{shard(1): placeholder, shard(2): placeholder},
+	}
+	clock := &fakeS3ZeekClock{now: windowEnd.Add(12 * time.Second)}
+	clock.afterWait = func(now time.Time) {
+		if now.Before(windowEnd.Add(35 * time.Second)) {
+			return
+		}
+		client.mu.Lock()
+		client.pages[window+"|"] = s3ZeekPage{Keys: keys, Sizes: map[string]int64{shard(1): 5_300_000, shard(2): 5_350_000}}
+		client.objects[shard(1)], client.objects[shard(2)] = full(1), full(2)
+		client.mu.Unlock()
+	}
+	manager := NewS3ZeekManager(s3ZeekTestConfig(client, clock))
+	object := s3ZeekObject{Key: window + ".log.gz", WindowStart: windowStart, WindowEnd: windowEnd}
+	object.addShard(shard(1), 1, 900)
+	object.addShard(shard(2), 2, 950)
+
+	packets, _, err := manager.readWindow(context.Background(), object)
+	if err != nil {
+		t.Fatalf("readWindow: %v", err)
+	}
+	if len(packets) != 2 {
+		t.Fatalf("packets = %d, want 2 from the overwritten shards (placeholders have none)", len(packets))
+	}
+	if read := clock.Now().Sub(windowEnd); read < s3ZeekMinReadAge {
+		t.Fatalf("read at +%s, want >= +%s", read, s3ZeekMinReadAge)
 	}
 }
