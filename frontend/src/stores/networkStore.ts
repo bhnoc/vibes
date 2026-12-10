@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { displayProfile } from '../utils/calmMode';
 import { throttle } from 'lodash';
 import { useSettingsStore } from './settingsStore';
 import { usePhysicsStore } from './physicsStore';
@@ -487,7 +488,7 @@ export const useNetworkStore = create<NetworkState>((set, get) => ({
       
       // Preserve newest nodes up to the user's configured display limit.
       // Using maxNodes from settings so cleanup respects the same cap as the renderer.
-      const maxNodes = useSettingsStore.getState().maxNodes;
+      const maxNodes = Math.min(useSettingsStore.getState().maxNodes, displayProfile().maxNodes);
       const PRESERVE_NEWEST_COUNT = Math.floor(maxNodes * 0.8);
       
       // Sort nodes by activity time (most recent first)

@@ -13,6 +13,7 @@ import {
 import { filterNetworkGraph, type NetworkIdentity } from '../network/networkIdentity';
 import { outerRingSlot, teamRingHomes, usesTeamRing, type RingFrame } from './teamRingLayout';
 import { layoutGroupKey } from './layoutGroup';
+import { displayProfile } from '../utils/calmMode';
 import { useNetworkFilterStore } from '../stores/networkFilterStore';
 import { cacheFilteredPosition, takeFilteredPosition, type FilteredLayoutPosition } from './layoutPositionCache';
 
@@ -234,7 +235,8 @@ export function useGraphLayout(): GraphLayoutResult {
     const filtered = filterNetworkGraph(network.nodes, network.connections, filter);
     const storeNodes = filtered.nodes;
     const storeConns = filtered.edges;
-    const { maxNodes, maxConnectionsPerNode } = useSettingsStore.getState();
+    const { maxNodes: settingsMaxNodes, maxConnectionsPerNode } = useSettingsStore.getState();
+    const maxNodes = Math.min(settingsMaxNodes, displayProfile().maxNodes);
     const { connectionLifetime } = physicsRef.current;
     const now = Date.now();
     const vp = viewportRef.current;

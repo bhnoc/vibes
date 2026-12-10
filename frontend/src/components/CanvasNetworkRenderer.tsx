@@ -10,11 +10,10 @@ import { networkIdentityColor } from '../network/networkIdentity';
 import { CanvasNodeHover, type CanvasNodeHoverHandle } from './CanvasNodeHover';
 import { Projectile, computeProjectiles, drawCoreShape, projectilePalette } from './projectiles';
 import { ambientFlow, edgeControlPoint, edgePhase, pointOnEdge, recordEdgeActivity, type EdgeActivity } from './edgeFlow';
+import { displayProfile } from '../utils/calmMode';
 
-// Shots per edge / on screen. A poller volley is ~100 connections at once, so the
-// per-edge cap has to be well above the old 8 for a volley to read as one.
-const SHOTS_PER_EDGE = 24;
-const SHOTS_GLOBAL = 800;
+// Shot caps, flow density and label budget come from the display profile
+// (calm mode on small screens; see utils/calmMode.ts).
 
 // Start zoomed out so the whole (larger-than-viewport) world fits, leaving real
 // room to zoom in. zoom = 1/WORLD_SCALE with pan (0,0) maps world → viewport 1:1.
@@ -42,7 +41,8 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
 
   useEffect(() => {
     globalSpawnProjectile = (p: Projectile) => {
-      projectilesRef.current = computeProjectiles(projectilesRef.current, [p], SHOTS_PER_EDGE, SHOTS_GLOBAL);
+      const profile = displayProfile();
+      projectilesRef.current = computeProjectiles(projectilesRef.current, [p], profile.shotsPerEdge, profile.shotsGlobal);
       const activity = edgeActivityRef.current;
       activity.set(p.edgeKey, recordEdgeActivity(
         activity.get(p.edgeKey), p.edgeKey, p.sourceId, p.targetId, p.color, p.duration, p.startTime / 1000,
@@ -204,6 +204,7 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       const px1 = 1 / vp.zoom;
       for (const [key, activity] of edgeActivityRef.current) {
         const flow = ambientFlow(activity, nowS);
+        const profile = displayProfile();
         if (flow.dots === 0) {
           edgeActivityRef.current.delete(key);
           continue;
@@ -216,8 +217,10 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
         const palette = projectilePalette(activity.color);
         const base = edgePhase(key);
         ctx.globalAlpha = Math.min(0.95, (0.35 + 0.6 * flow.strength) * Math.min(1, visibility * 1.5));
-        for (let k = 0; k < flow.dots; k++) {
-          const t = (nowS / flow.cycle + base + k / flow.dots) % 1;
+        const dots = Math.min(flow.dots, profile.flowMaxDots);
+        const cycle = flow.cycle * profile.flowCycleScale;
+        for (let k = 0; k < dots; k++) {
+          const t = (nowS / cycle + base + k / dots) % 1;
           const pt = pointOnEdge(from, to, control, t);
           const halo = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, 9 * px1);
           halo.addColorStop(0, palette.haloInner);
@@ -311,6 +314,7 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
     const labelZoomThreshold = FIT_ZOOM * 0.85; // visible at the default fit zoom
     const labelScreenPx = nodes.size > 500 ? 9 : 11;
     const labelBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const labelBudget = displayProfile().labelBudget;
     // When a focus burst exists, dim the bulk so the central scan/fan-out star
     // stands out as the thing to watch.
     let anyFocus = false;
@@ -359,7 +363,7 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       // Cap labels per frame: canvas fillText/measureText is costly, and at
       // wide spacing few labels overlap (so many would draw). Bound it.
       // External IPs also request a cached country/ASN lookup (8h TTL).
-      if ((isFocus || labelBoxes.length < 140) && isConnected && node.id.includes('.') && vp.zoom >= labelZoomThreshold) {
+      if ((isFocus || labelBoxes.length < labelBudget) && isConnected && node.id.includes('.') && vp.zoom >= labelZoomThreshold) {
         if (isExternalIPv4(node.id)) requestGeo(node.id);
         const geo = getGeo(node.id);
         const geoLine = geo ? formatGeoLabel(geo) : '';
