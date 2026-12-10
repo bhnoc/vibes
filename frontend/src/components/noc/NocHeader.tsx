@@ -79,6 +79,7 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
 
   return (
     <header
+      className="noc-header"
       style={{
         position: 'fixed',
         top: 0,
@@ -99,6 +100,7 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
       {/* Wordmark and Identity */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flexShrink: 1 }}>
         <span
+          className="noc-header-wordmark"
           style={{
             font: 'var(--type-label)',
             letterSpacing: 'var(--tracking-wide, 0.14em)',
@@ -110,7 +112,7 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
         >
           VIBES
         </span>
-        <div style={{ width: '1px', height: '24px', background: 'var(--line-strong, rgba(255,255,255,0.2))', flexShrink: 0 }} />
+        <div className="noc-header-wordmark" style={{ width: '1px', height: '24px', background: 'var(--line-strong, rgba(255,255,255,0.2))', flexShrink: 0 }} />
         <span
           className="noc-header-subtitle"
           style={{
@@ -129,10 +131,11 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
       </div>
 
       {/* Mode / Sensor Chip */}
-      <SeverityBadge level={modeInfo.level} label={modeInfo.label} />
+      <span className="noc-header-mode"><SeverityBadge level={modeInfo.level} label={modeInfo.label} /></span>
 
       {/* Navigation Tabs */}
       <nav
+        className="noc-header-nav"
         aria-label="Surface navigation"
         style={{
           display: 'flex',
@@ -229,6 +232,7 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
 
         {onToggleDebug && (
           <button
+            className="noc-header-debug"
             onClick={onToggleDebug}
             style={{
               display: 'inline-flex',
@@ -283,6 +287,7 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
 
         {/* Local/UTC timestamp in monospace tabular numerals */}
         <span
+          className="noc-header-clock"
           style={{
             font: 'var(--type-data-sm)',
             color: 'var(--text-muted, rgba(255,255,255,0.65))',

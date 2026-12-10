@@ -67,7 +67,7 @@ export const NocStatusBar = memo(({ error }: NocStatusBarProps) => {
       }}
     >
       {/* Left side: Command bar console trigger */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 auto', minWidth: '140px', maxWidth: '360px' }}>
+      <div className="noc-status-console" style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 auto', minWidth: '140px', maxWidth: '360px' }}>
         <CommandBar onConsoleToggle={setIsConsoleOpen} />
       </div>
 
