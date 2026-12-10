@@ -7,6 +7,7 @@ import { canonicalizePacketFlow, mergeEndpointNetwork } from './packetFlow';
 import { getInitialNodePosition } from './initialNodePosition';
 import { spawnProjectile } from '../components/CanvasNetworkRenderer';
 import { serviceToCoreShape, durationToTravelTime, packetService } from '../components/projectiles';
+import { displayProfile } from '../utils/calmMode';
 import { useThemeStore } from '../stores/themeStore';
 
 // A real dotted-quad IPv4 address (each octet 0-255). Rejects "<nil>", "",
@@ -148,7 +149,7 @@ export const usePacketProcessor = () => {
         const service = packetService(packet.detail?.service, packet.src_port, packet.dst_port, packet.protocol);
         const shape = serviceToCoreShape(service);
         const durationSec = packet.detail?.duration ? Number(packet.detail.duration) : undefined;
-        const travelTime = durationToTravelTime(durationSec);
+        const travelTime = durationToTravelTime(durationSec) * displayProfile().travelScale;
 
         // Hue from the originating network classifier
         const srcNet = classifyNetworkName(packet.srcNetwork);

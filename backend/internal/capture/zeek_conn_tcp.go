@@ -260,6 +260,16 @@ type zeekConnJSON struct {
 	TsMillis int64 `json:"-"`
 }
 
+// firstJSONValue returns the first key present with a non-empty, non-"-" value.
+func firstJSONValue(m map[string]interface{}, keys ...string) interface{} {
+	for _, key := range keys {
+		if v, ok := m[key]; ok && v != nil && v != "" && v != "-" {
+			return v
+		}
+	}
+	return nil
+}
+
 func parseZeekConnJSONLine(line []byte) *Packet {
 	var row zeekConnJSON
 	if err := json.Unmarshal(line, &row); err == nil && row.ID.OrigH != "" && row.ID.RespH != "" {
@@ -280,8 +290,8 @@ func parseZeekConnJSONLine(line []byte) *Packet {
 	row2.ID.RespH = dst
 	row2.ID.OrigP = m["id.orig_p"]
 	row2.ID.RespP = m["id.resp_p"]
-	row2.ID.EnrichmentAllOrig.NetworkName = m["id.enrichment_all_orig.network_name"]
-	row2.ID.EnrichmentAllResp.NetworkName = m["id.enrichment_all_resp.network_name"]
+	row2.ID.EnrichmentAllOrig.NetworkName = firstJSONValue(m, "id.enrichment_all_orig.network_name", "id.orig_network_name")
+	row2.ID.EnrichmentAllResp.NetworkName = firstJSONValue(m, "id.enrichment_all_resp.network_name", "id.resp_network_name")
 	if p, ok := m["proto"].(string); ok {
 		row2.Proto = p
 	}

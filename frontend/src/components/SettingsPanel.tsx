@@ -5,31 +5,12 @@ import { useThemeStore, THEMES } from '../stores/themeStore';
 import { FiWifi, FiSliders } from 'react-icons/fi';
 import { PhysicsPanel } from './PhysicsPanel';
 import { describeCaptureSource } from '../utils/captureSource';
+import { NetFlowPanel } from './NetFlowPanel';
 
 type Tab = 'network' | 'physics';
 
 const WifiIcon = FiWifi as React.ElementType;
 const SlidersIcon = FiSliders as React.ElementType;
-
-export type NetFlowHostAddress = {
-  ip: string;
-  interface: string;
-  family: string;
-};
-
-export type NetFlowListenerStatus = {
-  state: string;
-  bind_ip: string;
-  port: number;
-  listen_addr: string;
-  templates: number;
-  datagrams_ok: number;
-  datagrams_bad: number;
-  flows_ok: number;
-  last_error?: string;
-  last_packet_at?: string;
-  subscribers: number;
-};
 
 export const SettingsPanel: React.FC<{
   brandName: string;
@@ -243,6 +224,7 @@ export const SettingsPanel: React.FC<{
             <p style={{ fontSize: '11px', opacity: 0.8, color: 'var(--text-muted)' }}>
               {captureSource.detail} Set on the server; viewers cannot change it.
             </p>
+            <NetFlowPanel serverCaptureMode={serverCaptureMode} />
 
 
             <div style={{ marginTop: '20px' }}>

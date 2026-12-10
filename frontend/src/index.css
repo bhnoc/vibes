@@ -537,9 +537,24 @@ input[type="range"] {
   }
 }
 
-@media (max-width: 860px) {
+/* Phones: keep the event name, Legend, Settings and connection status; drop
+   what a viewer does not need so nothing is pushed off-screen. Inline styles
+   set display, hence !important. */
+@media (max-width: 768px) {
+  .noc-header {
+    gap: 8px !important;
+    padding: 0 10px !important;
+  }
+  .noc-header-wordmark,
+  .noc-header-mode,
+  .noc-header-nav,
+  .noc-header-debug,
+  .noc-header-clock,
+  .noc-status-console {
+    display: none !important;
+  }
   .noc-header-subtitle {
-    display: none;
+    max-width: 150px;
   }
 }
 

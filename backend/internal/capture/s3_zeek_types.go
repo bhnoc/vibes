@@ -19,6 +19,10 @@ const (
 type s3ZeekPage struct {
 	Keys      []string
 	NextToken string
+	// Sizes by key when the store reports them (S3 does). Shards are uploaded
+	// as small placeholders and overwritten in place, so size is how a reader
+	// tells a finished shard from a placeholder.
+	Sizes map[string]int64
 }
 
 type s3ZeekClient interface {
@@ -40,7 +44,8 @@ type s3ZeekObject struct {
 
 type s3ZeekShard struct {
 	Key    string
-	Number int // 0 for an unsharded file
+	Number int   // 0 for an unsharded file
+	Size   int64 // bytes as last listed (0 if unknown)
 }
 
 type S3ZeekConfig struct {

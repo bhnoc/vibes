@@ -62,7 +62,7 @@ func (manager *S3ZeekManager) discover(ctx context.Context) ([]s3ZeekObject, err
 					window = &object
 					windows[object.Key] = window
 				}
-				window.addShard(key, shard)
+				window.addShard(key, shard, page.Sizes[key])
 			}
 			if page.NextToken == "" {
 				break
@@ -109,7 +109,7 @@ func (manager *S3ZeekManager) refreshShards(ctx context.Context, object s3ZeekOb
 	for _, key := range page.Keys {
 		candidate, shard, ok := parseS3ZeekObject(dayPrefix, key)
 		if ok && candidate.Key == object.Key {
-			refreshed.addShard(key, shard)
+			refreshed.addShard(key, shard, page.Sizes[key])
 		}
 	}
 	refreshed.sortShards()
@@ -199,13 +199,25 @@ func parseS3ZeekObject(prefix, key string) (s3ZeekObject, int, bool) {
 	return s3ZeekObject{Key: logical, WindowStart: start.UTC(), WindowEnd: end.UTC()}, shard, true
 }
 
-func (object *s3ZeekObject) addShard(key string, number int) {
-	for _, existing := range object.Shards {
+func (object *s3ZeekObject) addShard(key string, number int, size int64) {
+	for index, existing := range object.Shards {
 		if existing.Key == key {
+			if size > 0 {
+				object.Shards[index].Size = size // overwritten in place
+			}
 			return
 		}
 	}
-	object.Shards = append(object.Shards, s3ZeekShard{Key: key, Number: number})
+	object.Shards = append(object.Shards, s3ZeekShard{Key: key, Number: number, Size: size})
+}
+
+// shardSignature changes when a shard appears or is overwritten.
+func (object s3ZeekObject) shardSignature() (int, int64) {
+	var total int64
+	for _, shard := range object.Shards {
+		total += shard.Size
+	}
+	return len(object.Shards), total
 }
 
 func (object *s3ZeekObject) sortShards() {

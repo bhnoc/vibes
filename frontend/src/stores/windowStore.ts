@@ -12,7 +12,8 @@ export interface WindowState {
 export const useWindowStore = create<WindowState>((set) => ({
   showSettings: false,
   showDebug: false,
-  showLegend: true,
+  // Closed by default: on a phone it covers most of the map.
+  showLegend: false,
   toggleSettings: (force) =>
     set((state) => ({
       showSettings: force !== undefined ? force : !state.showSettings,
