@@ -330,3 +330,61 @@ func TestS3ZeekManager_mergesShardsIntoOneWindowIncludingALateShard(t *testing.T
 		t.Fatalf("status shards=%d key=%q", status.ShardsInWindow, status.LastObjectKey)
 	}
 }
+
+// Black Hat Europe 2026, 15:10Z: the window's shards landed over ~9s and the big
+// ones last. Reading at first sight kept 4 of 7. A just-closed window must be
+// re-listed until no new shards appear.
+func TestS3ZeekManager_waitsForLateShardsOfAJustClosedWindow(t *testing.T) {
+	windowStart := time.Date(2026, 12, 10, 15, 10, 0, 0, time.UTC)
+	windowEnd := windowStart.Add(5 * time.Minute)
+	prefix := "NCAE/2026-12-10/"
+	window := prefix + "conn_20261210_15:10:00-15:15:00+0000"
+	shard := func(n int) string { return fmt.Sprintf("%s-%d.log.gz", window, n) }
+	objects := map[string][]byte{}
+	for n := 1; n <= 7; n++ {
+		objects[shard(n)] = gzipZeekFixture(t, fmt.Sprintf("%d\t10.0.0.%d\t50000\t192.0.2.1\t443\tteam-1-lan\tWAN\ttcp\t10\t20", windowStart.Unix()+int64(n), n))
+	}
+	early := []string{shard(1), shard(2), shard(3), shard(4)}
+	client := &fakeS3ZeekClient{pages: map[string]s3ZeekPage{window + "|": {Keys: early}}, objects: objects}
+	clock := &fakeS3ZeekClock{now: windowEnd.Add(28 * time.Second)} // first shards just landed
+	clock.afterWait = func(now time.Time) {
+		client.mu.Lock()
+		client.pages[window+"|"] = s3ZeekPage{Keys: append(append([]string{}, early...), shard(5), shard(6), shard(7))}
+		client.mu.Unlock()
+	}
+	manager := NewS3ZeekManager(s3ZeekTestConfig(client, clock))
+	object := s3ZeekObject{Key: window + ".log.gz", WindowStart: windowStart, WindowEnd: windowEnd}
+	for _, k := range early {
+		object.addShard(k, 0)
+	}
+
+	_, settled, err := manager.readWindow(context.Background(), object)
+	if err != nil {
+		t.Fatalf("readWindow: %v", err)
+	}
+
+	if got := len(settled.shardKeys()); got != 7 {
+		t.Fatalf("shards read = %d, want all 7 (late shards must not be dropped)", got)
+	}
+	for n := 1; n <= 7; n++ {
+		if client.getCalls[shard(n)] != 1 {
+			t.Fatalf("shard %d read %d times", n, client.getCalls[shard(n)])
+		}
+	}
+}
+
+// Old windows (catch-up after a restart) are complete already: no waiting.
+func TestS3ZeekManager_doesNotWaitForAnOldWindow(t *testing.T) {
+	windowStart := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	key := "NCAE/2026-12-10/conn_20261210_14:00:00-14:05:00+0000.log.gz"
+	client := &fakeS3ZeekClient{objects: map[string][]byte{key: gzipZeekFixture(t)}}
+	clock := &fakeS3ZeekClock{now: windowStart.Add(20 * time.Minute)}
+	manager := NewS3ZeekManager(s3ZeekTestConfig(client, clock))
+	before := clock.Now()
+	if _, _, err := manager.readWindow(context.Background(), s3ZeekObject{Key: key, WindowStart: windowStart, WindowEnd: windowStart.Add(5 * time.Minute)}); err != nil {
+		t.Fatalf("readWindow: %v", err)
+	}
+	if waited := clock.Now().Sub(before); waited != 0 {
+		t.Fatalf("waited %s on an old window", waited)
+	}
+}
