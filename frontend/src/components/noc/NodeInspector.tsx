@@ -3,6 +3,7 @@ import { useNetworkStore } from '../../stores/networkStore';
 import { useInspectorStore } from '../../stores/inspectorStore';
 import { usePinStore } from '../../stores/pinStore';
 import { SeverityBadge } from './SeverityBadge';
+import { ServiceHealth } from './ServiceHealth';
 import { NetworkMetadata } from './NetworkMetadata';
 
 const PANEL_W = 340;
@@ -82,7 +83,7 @@ const fmtBytes = (v: string): string => {
  * new records for as long as the popup stays open (see inspectorStore for why an
  * id is stored rather than a node snapshot).
  */
-export const NodeInspector = memo(() => {
+export const NodeInspector = memo(({ showServiceHealth }: { showServiceHealth: boolean }) => {
   const { nodeId, x, y, close } = useInspectorStore();
   const nodes = useNetworkStore(s => s.nodes);
   const { isPined, addPinningRule, removePinningRule } = usePinStore();
@@ -137,6 +138,7 @@ export const NodeInspector = memo(() => {
       subtitle={node.detailPeer ? `flow with ${node.detailPeer}` : undefined}
       innerRef={ref}
     >
+      {showServiceHealth && <ServiceHealth key={node.id} nodeId={node.id} />}
       {/* Verdict + risk summary strip */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', padding: '9px 12px', borderBottom: 'var(--border-inset, 1px solid rgba(255,255,255,0.1))' }}>
         {d?.action && <SeverityBadge level={actionLevel(d.action)} label={d.action.toUpperCase()} compact />}

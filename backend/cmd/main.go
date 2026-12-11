@@ -1647,6 +1647,7 @@ func main() {
 	// Serve the built frontend from ./public with SPA fallback: real asset
 	// files (JS/CSS/favicon) are served directly; any other path returns
 	// index.html so client-side routing works.
+	registerServiceHealth()
 	http.HandleFunc("/", spaHandler(os.DirFS("public")))
 
 	srv := &http.Server{

@@ -426,7 +426,7 @@ export const App = memo(() => {
         <NocStatusBar status={status} error={error} />
 
         {/* Node detail popup. Renders nothing until a node is clicked. */}
-        <NodeInspector />
+        <NodeInspector showServiceHealth={!isReplaying && !replayActive} />
       </CaptureContext.Provider>
     </div>
   )
