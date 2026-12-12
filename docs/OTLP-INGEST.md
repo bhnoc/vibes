@@ -1,6 +1,12 @@
 # Local OTLP ingestion
 
-The VIBES OTLP receiver stores metrics, traces, and logs in SQLite and publishes each accepted batch to the connector in `internal/otelconn`. Other parts of the project subscribe to that connector. The ways to connect are documented in [OTEL-CONNECTOR.md](OTEL-CONNECTOR.md).
+## Goal
+
+A receiver on this machine accepts an OpenTelemetry export and hands each batch to the connector.
+
+## Objective
+
+Store the batch, then publish it. Subscribers read from the connector in [OTEL-CONNECTOR.md](OTEL-CONNECTOR.md). The cloud-test record is defined in [THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md), and the Clouds view that draws it is defined in [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md).
 
 The OpenTelemetry Collector receives traffic on OTLP/gRPC or OTLP/HTTP and forwards binary OTLP over HTTP to the receiver. VIBES acknowledges batches after SQLite commits them. The database preserves the decoded protobuf bytes, including resource attributes, units, and original event timestamps. Exact retries are deduplicated by signal and content digest. In-process consumers still see a retry, and they use the digest to ignore one they already applied.
 

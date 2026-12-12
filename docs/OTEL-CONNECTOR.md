@@ -1,6 +1,12 @@
 # OpenTelemetry connector
 
-The connector takes an OpenTelemetry export and hands each batch to whatever part of VIBES subscribed. It does not know about galaxies, room sensors, the inspector, or a feature that has not been written yet. A metric name it has never seen is kept. An attribute it has never seen is kept. The feature that wants the data decides what to read.
+## Goal
+
+Any part of VIBES can subscribe to an OpenTelemetry export without a receiver of its own.
+
+## Objective
+
+Decode metrics, traces, and logs, keep names and attributes the connector has never seen, and hand each batch to the subscribers. The connector does not know about galaxies, room sensors, the inspector, or a feature that has not been written yet. The feature that wants the data decides what to read.
 
 Package: `vibes-network-visualizer/internal/otelconn`.
 

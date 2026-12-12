@@ -1,5 +1,7 @@
 # Feature request: Ingest ThousandEyes OpenTelemetry data model v2
 
+The cloud-test stream for the Clouds view is [THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md). The groups and lasers drawn from that stream are [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md). This page is the earlier request to ingest streams for the service-health card.
+
 ## Goal
 
 Add a Collector-backed OTLP ingestion path for VIBES. Accept metrics, traces, and activity logs from configured ThousandEyes v2 streams. Make the data available for authorized event analysis, then use a curated projection for the existing Service health card and future Building and Insights views.

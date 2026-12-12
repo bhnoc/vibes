@@ -1,6 +1,14 @@
 # ThousandEyes service health
 
-The NOC needs service measurements in the context of observed venue traffic. The first lab milestone adds a Service health card to the React Node Inspector in this checkout. The hosted event's Building, cinematic Inspector, and Insights boards are separate from this checkout.
+## Goal
+
+The inspector shows the health of one monitored service next to the traffic observed for that node.
+
+## Objective
+
+Serve a normalized measurement from a local file, then from a poller or an OpenTelemetry adapter that writes the same model. Cloud test groups are a separate view, defined in [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md).
+
+The first version adds a Service health card to the React Node Inspector in this checkout. The hosted event's Building, cinematic Inspector, and Insights boards are separate from this checkout.
 
 ## Data flow
 
