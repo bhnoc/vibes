@@ -1,65 +1,61 @@
-# Feature request: show ThousandEyes cloud targets as galaxies
+# Feature request: galaxies centered on ThousandEyes test targets
 
 ## Goal
 
-A ThousandEyes test streamed onto the board that targets AWS, Azure, or another cloud provider is seen as an outer galaxy. The addresses that test resolves are the exoplanets inside that galaxy.
+A ThousandEyes test streamed onto the board that targets AWS, Azure, or another cloud provider is seen as an outer galaxy. The addresses that test resolves are the exoplanets around the center of that galaxy.
 
-The current network is the local galaxy. Its outer edge sits a chosen number of hops from the test target. Hops on the near side of that edge stay local. The cloud past the edge is the outer galaxy.
+A galaxy is one or more networks. Its center is always the target network of the test. By default the galaxy is that one network, the way the autonomous system already defines it. Raising or lowering the distance adds or removes networks around that same center. The networks that no outer galaxy has taken stay in the local galaxy.
 
-By default those outer galaxies are grouped the way autonomous systems already define them: one galaxy per autonomous system. AWS, Azure, and GCP keep those names when the system is that cloud. Any other cloud provider the tests target is an outer galaxy named by its autonomous system.
+## The flow
 
-## Why
+1. A test arrives on the stream. It has a target and a path of networks from the local network out to that target.
+2. The target's network becomes the center of a galaxy. Tests that share the same target network share that galaxy. A network the tests do not target never becomes a center.
+3. Name the galaxy from its center. AWS, Azure, and GCP keep those names. Any other provider is named by its autonomous system, for example `AS13335 Cloudflare, Inc.`
+4. Distance is measured in networks, outward from the center, along the test path. The center is distance 0. The next distinct network toward the venue is distance 1. Routers inside one autonomous system are still one network.
+5. The galaxy's radius starts at 0. It contains only the center. The resolved targets are the exoplanets there.
+6. Increasing the radius to N adds every network on that path whose distance from the center is N or less. Those networks join this galaxy. They do not become galaxies of their own.
+7. Decreasing the radius releases the networks beyond the new radius. They return to the local galaxy.
+8. The local galaxy is what remains: the venue, and every path network farther from the center than the radius. One control sizes the outer galaxy and sets the local edge. There is no second boundary.
+9. A network within reach of two centers joins the nearer center. At an equal distance it stays in the local galaxy, so it is never drawn twice.
 
-A streamed test is a path, not a single dot. The venue and the networks close to it are one place. The cloud the test hits is another. Putting every public address on the map into its own group mixes venue traffic with clouds the tests never measured. The board should only promote the external clouds those tests actually reach.
+Venue teams and venue infrastructure stay in their venue groups.
 
-## What a viewer should see
+## Example
 
-- A local galaxy for the current network. It holds the path from the measuring agent out to the chosen hop boundary.
-- A test that targets AWS, Azure, GCP, or another cloud provider shows that provider as an outer galaxy. A provider the tests do not target does not appear.
-- By default, one outer galaxy per autonomous system. AWS, Azure, and GCP keep those names. Another provider is named with its AS number and network name, for example `AS13335 Cloudflare, Inc.`
-- Resolved targets inside a galaxy are the exoplanets.
-- Moving the hop boundary changes which networks along the path are still inside the local galaxy, and which are outside it and therefore grouped as outer galaxies. It does not change the default that an outer galaxy is one autonomous system.
-- Hover and the node inspector show the galaxy name.
-- A team or an infrastructure host inside the venue stays in its venue group.
+A streamed path, from the venue out, is Local, Transit, Cloud edge, AWS. AWS is the target network, so AWS is the center.
 
-Galaxy positions do not jump when traffic changes. Hosts stay inside their galaxy.
+| Radius | AWS galaxy | Local galaxy |
+| --- | --- | --- |
+| 0, the default | AWS only | Local, Transit, Cloud edge |
+| 1 | AWS and Cloud edge | Local, Transit |
+| 2 | AWS, Cloud edge, and Transit | Local |
 
-## Where the local galaxy ends
+A second test aimed at Azure has its own center. Transit joins Azure only when Azure's radius reaches it and that distance is shorter than the distance to AWS. Otherwise it stays where the nearer center, or the local galaxy, already has it.
 
-Count hops backward from the target, along the path of the streamed test.
+## How a center is named
 
-The boundary is that hop count. Hops on the agent side of the boundary belong to the local galaxy. The target, and every hop on the target side of the boundary, is external. Those external hops are then grouped by autonomous system.
-
-No hop count is fixed in this request. The control is "how many hops from the target." Until a count is chosen, the outer galaxies are still the autonomous systems of the external clouds the tests hit. The hop count only decides how much of the path before the target is pulled back into the local galaxy.
-
-Example. A test path is agent, venue edge, transit, cloud edge, target. With the boundary one hop from the target, the target and the cloud edge are outside the local galaxy and group by their autonomous systems. With the boundary three hops from the target, transit is outside as well, and it becomes its own outer galaxy if its autonomous system is different.
-
-## How an outer galaxy is named
-
-Only an external network past the hop boundary is eligible, and only if a streamed test hit it.
-
-| Cloud | Recognised by |
+| Cloud | Centre network |
 | --- | --- |
-| AWS | AS numbers 7224, 8987, 9059, 10124, 14618, 16509, 19047, 38895; an AS name containing Amazon or AWS; a host under amazonaws.com, cloudfront.net, or amazon.com |
-| Azure | AS numbers 6584, 8068, 8069, 8070, 8071, 8075, 12076, 35106; an AS name containing Microsoft or Azure; a host under azure.com, azurewebsites.net, windows.net, or microsoft.com |
-| GCP | AS numbers 15169, 19527, 36040, 36492, 43515, 45566, 139190, 396982; an AS name containing Google, Google Cloud, or GCP; a host under googleapis.com, googleusercontent.com, 1e100.net, google.com, or gcp.gvt2.com |
+| AWS | AS 7224, 8987, 9059, 10124, 14618, 16509, 19047, 38895; a name containing Amazon or AWS; a host under amazonaws.com, cloudfront.net, or amazon.com |
+| Azure | AS 6584, 8068, 8069, 8070, 8071, 8075, 12076, 35106; a name containing Microsoft or Azure; a host under azure.com, azurewebsites.net, windows.net, or microsoft.com |
+| GCP | AS 15169, 19527, 36040, 36492, 43515, 45566, 139190, 396982; a name containing Google, Google Cloud, or GCP; a host under googleapis.com, googleusercontent.com, 1e100.net, google.com, or gcp.gvt2.com |
 
-A cloud hostname wins over a different AS. Any other external autonomous system becomes `galaxy:as:AS<number>`.
+A cloud hostname wins over a different autonomous system. Any other target network is `galaxy:as:AS<number>` with its network name.
 
 ## What this branch already does
 
-`frontend/src/network/galaxies.ts` is the default grouping only: a public address already on the map is placed in AWS, Azure, GCP, or in one galaxy per autonomous system. It does not read a ThousandEyes test stream, and it does not apply a hop boundary. Venue groups are unchanged.
+`frontend/src/network/galaxies.ts` names a public address as AWS, Azure, GCP, or one galaxy per autonomous system. That is the default radius only, and only for addresses already on the map. It does not read a streamed test, so it cannot tell a target network from any other public address, and it has no radius.
 
 ## What is still open
 
-The board does not yet take the streamed test path and count hops back from the target. Until that exists, the sketch cannot tell the local galaxy from an external cloud, and it will group public addresses that no streamed test hit.
+The board still needs the streamed path, the target network as the center, and the radius that adds or removes networks around that center.
 
 This does not write to the live IAUS boards.
 
 ## How to check
 
-1. Stream one ThousandEyes test that hits AWS, one that hits Azure, and one that hits GCP, plus a test whose target is some other network.
-2. With the default, confirm one outer galaxy per autonomous system, and the three cloud names where the system is that cloud.
-3. Move the hop boundary closer to the agent and confirm a network that was inside the local galaxy becomes its own outer galaxy, still named by its autonomous system.
-4. Confirm a venue team node does not move.
-5. From `frontend`, run `npx vitest run src/network/galaxies.test.ts src/hooks/teamRingLayout.test.ts`. Those tests cover the default autonomous-system grouping, not the hop boundary.
+1. Stream a test aimed at AWS, one aimed at Azure, and one aimed at another provider.
+2. At radius 0, confirm one outer galaxy per target network, named for that provider, and confirm the resolved targets sit in it.
+3. Raise the AWS radius by one and confirm the next network toward the venue joins the AWS galaxy. Confirm it does not form a new galaxy. Lower the radius and confirm that network returns to the local galaxy.
+4. Confirm a venue team node stays in its venue group.
+5. From `frontend`, run `npx vitest run src/network/galaxies.test.ts src/hooks/teamRingLayout.test.ts`. Those tests cover default naming only.

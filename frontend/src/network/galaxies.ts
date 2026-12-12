@@ -2,10 +2,10 @@ import type { NetworkIdentity } from './networkIdentity';
 import { getGeo } from '../utils/geoLookup';
 
 /**
- * Default grouping for an external cloud reached by a streamed ThousandEyes
- * test: one galaxy per cloud (AWS, Azure, GCP), otherwise one galaxy per
- * autonomous system. The local galaxy's edge, measured in hops from the
- * target, is not applied here. Venue groups are left untouched.
+ * Names the center of a galaxy from a target network: AWS, Azure, GCP, or
+ * one autonomous system. A galaxy grows by adding networks at a greater
+ * distance from that center. This function does not read a test path and
+ * does not apply a radius. Venue groups are left untouched.
  */
 
 export type Cloud = 'aws' | 'azure' | 'gcp';
