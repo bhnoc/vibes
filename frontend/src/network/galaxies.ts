@@ -2,9 +2,10 @@ import type { NetworkIdentity } from './networkIdentity';
 import { getGeo } from '../utils/geoLookup';
 
 /**
- * ThousandEyes cloud-test targets (AWS, Azure, GCP) are exoplanets in one
- * galaxy per cloud. Every other resolved target AS is its own outer galaxy.
- * Venue groups are left untouched; only unmapped public targets move.
+ * Default grouping for an external cloud reached by a streamed ThousandEyes
+ * test: one galaxy per cloud (AWS, Azure, GCP), otherwise one galaxy per
+ * autonomous system. The local galaxy's edge, measured in hops from the
+ * target, is not applied here. Venue groups are left untouched.
  */
 
 export type Cloud = 'aws' | 'azure' | 'gcp';
