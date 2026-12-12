@@ -151,7 +151,7 @@ export const NodeInspector = memo(({ showServiceHealth }: { showServiceHealth: b
         )}
       </div>
 
-      <NetworkMetadata identity={node.networkIdentity} address={node.id} />
+      <NetworkMetadata identity={node.networkIdentity} />
 
       <div style={{ overflowY: 'auto', flex: '1 1 auto', minHeight: 0 }}>
         {!d ? (

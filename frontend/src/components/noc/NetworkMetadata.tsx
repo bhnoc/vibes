@@ -1,12 +1,9 @@
 import React from 'react';
-import { liveGalaxyLabel } from '../../network/galaxyMembership';
 import type { NetworkIdentity } from '../../network/networkIdentity';
 
-export const NetworkMetadata = ({ identity, address }: { readonly identity: NetworkIdentity; readonly address?: string }) => {
-  const galaxy = address ? liveGalaxyLabel({ id: address, networkIdentity: identity }) : null;
+export const NetworkMetadata = ({ identity }: { readonly identity: NetworkIdentity }) => {
   const rows = [
     ['Network group', groupLabel(identity)],
-    ['Galaxy', galaxy ?? undefined],
     ['Raw network', identity.kind === 'unmapped' ? 'Unmapped' : identity.rawName],
     ['Role', identity.kind === 'team' || identity.kind === 'infrastructure' ? identity.role : undefined],
   ].filter((row): row is [string, string] => row[1] !== undefined);

@@ -11,7 +11,6 @@ import {
   calculateRelativeNodeRadius,
 } from '../utils/messageUtils';
 import { filterNetworkGraph, type NetworkIdentity } from '../network/networkIdentity';
-import { liveClusterKey } from '../network/galaxyMembership';
 import { outerRingSlot, teamRingHomes, usesTeamRing, type RingFrame } from './teamRingLayout';
 import { useNetworkFilterStore } from '../stores/networkFilterStore';
 import { cacheFilteredPosition, takeFilteredPosition, type FilteredLayoutPosition } from './layoutPositionCache';
@@ -275,7 +274,7 @@ export function useGraphLayout(): GraphLayoutResult {
       if (sn) {
         node.lastActive = sn.lastActive;
         node.networkIdentity = sn.networkIdentity;
-        node.clusterKey = liveClusterKey(sn);
+        node.clusterKey = sn.networkIdentity.groupKey;
       }
     });
 
@@ -350,7 +349,7 @@ export function useGraphLayout(): GraphLayoutResult {
       if (layoutNodes.current.has(id) || layoutNodes.current.size >= maxNodes) return;
       const sn = storeById.get(id);
       if (!sn) return;
-      const clusterKey = liveClusterKey(sn);
+      const clusterKey = sn.networkIdentity.groupKey;
       const sibling = clusterSeed.get(clusterKey);
       const home = getHomeAnchor(id, clusterKey, width, height);
       const cachedPosition = takeFilteredPosition(filteredPositionCache.current, id);

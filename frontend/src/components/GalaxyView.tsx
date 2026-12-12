@@ -2,6 +2,7 @@
 /** @jsx jsx */
 import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import * as THREE from 'three';
+import { beamsFor } from '../network/galaxyBeams';
 
 // JSX factory for this file. Drops the dev transform's bookkeeping props.
 function jsx(type: React.ElementType, props: Record<string, unknown> | null, ...children: ReactNode[]): JSX.Element {
@@ -192,10 +193,12 @@ export function GalaxyView(props: {
   const onCameraDistanceRef = useRef(props.onCameraDistance);
   const selectedIdRef = useRef(selectedId);
   const groupsRef = useRef(groups);
+  const detailRef = useRef(detail);
   onSelectRef.current = onSelect;
   onCameraDistanceRef.current = props.onCameraDistance;
   selectedIdRef.current = selectedId;
   groupsRef.current = groups;
+  detailRef.current = detail;
 
   const [unavailable, setUnavailable] = useState(webglUnavailable);
   const signature = sceneSignature(groups);
@@ -311,9 +314,51 @@ export function GalaxyView(props: {
           trash.push(dotMaterial);
           const dot = new THREE.Mesh(dotGeometry, dotMaterial);
           dot.position.copy(addressOffset(addressIndex, group.addresses.length));
+          dot.userData.address = group.addresses[addressIndex];
           mesh.add(dot);
         });
       });
+
+      type BeamVisual = {
+        id: string;
+        cloudId: string;
+        address: string | null;
+        line: THREE.Line;
+        pulse: THREE.Mesh;
+      };
+      const beamVisuals: BeamVisual[] = [];
+      const beamEnd = new THREE.Vector3();
+      const pulseGeometry = new THREE.SphereGeometry(0.16, 10, 8);
+      trash.push(pulseGeometry);
+      for (const cloud of clouds) {
+        const group = currentGroups.find(item => item.id === cloud.id);
+        const color = sphereColor(group ?? {
+          id: cloud.id,
+          label: '',
+          networks: [],
+          addresses: [],
+          measurement: null,
+          measurementName: 'delay',
+          color: null,
+          bgpPaths: [],
+        });
+        const makeBeam = (id: string, address: string | null) => {
+          const geometry = new THREE.BufferGeometry();
+          geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+          const lineMaterial = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 });
+          const pulseMaterial = new THREE.MeshBasicMaterial({ color });
+          trash.push(geometry, lineMaterial, pulseMaterial);
+          const line = new THREE.Line(geometry, lineMaterial);
+          const pulse = new THREE.Mesh(pulseGeometry, pulseMaterial);
+          line.frustumCulled = false;
+          pulse.frustumCulled = false;
+          scene.add(line);
+          scene.add(pulse);
+          beamVisuals.push({ id, cloudId: cloud.id, address, line, pulse });
+        };
+        makeBeam(cloud.id, null);
+        for (const address of group?.addresses ?? []) makeBeam(`${cloud.id}:${address}`, address);
+      }
 
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
@@ -442,6 +487,28 @@ export function GalaxyView(props: {
         }
         scene.updateMatrixWorld(true);
         camera.updateMatrixWorld(true);
+        const visibleBeams = new Set(beamsFor(groupsRef.current, detailRef.current).map(beam => beam.id));
+        const travel = (performance.now() / 1000) % 1.4 / 1.4;
+        for (const beam of beamVisuals) {
+          const show = visibleBeams.has(beam.id);
+          beam.line.visible = show;
+          beam.pulse.visible = show;
+          if (!show) continue;
+          const cloud = clouds.find(item => item.id === beam.cloudId);
+          if (!cloud) continue;
+          if (beam.address === null) {
+            cloud.mesh.getWorldPosition(beamEnd);
+          } else {
+            const dot = cloud.mesh.children.find(child => child.userData.address === beam.address);
+            if (!dot) continue;
+            dot.getWorldPosition(beamEnd);
+          }
+          const positions = beam.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+          positions.setXYZ(0, 0, 0, 0);
+          positions.setXYZ(1, beamEnd.x, beamEnd.y, beamEnd.z);
+          positions.needsUpdate = true;
+          beam.pulse.position.set(beamEnd.x * travel, beamEnd.y * travel, beamEnd.z * travel);
+        }
         layoutLabels();
         renderer?.render(scene, camera);
       };
