@@ -27,6 +27,7 @@ const IPDebugPage = lazy(() => import('./components/IPDebugPage').then(module =>
 import { NocHeader, NocStatusBar, NodeInspector, ReplayBanner, ReplayPicker } from './components/noc';
 import { FeedStaleBanner } from './components/noc/FeedStaleBanner';
 import { ThemeLegend } from './components/ThemeLegend';
+import { GalaxyPage } from './components/GalaxyPage';
 import { useReplayStore, buildReplayWsUrl, clampReplaySpeed, replayDisplaySpeed } from './stores/replayStore';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
@@ -370,6 +371,10 @@ export const App = memo(() => {
         {/* Conditionally render content based on route */}
         {currentRoute === 'debug' ? (
           <IPDebugPage />
+        ) : currentRoute === 'galaxies' ? (
+          <div className="canvas-container">
+            <GalaxyPage />
+          </div>
         ) : (
           <div className="canvas-container">
             {/* Use the fully memoized renderer component for maximum stability */}
@@ -421,7 +426,9 @@ export const App = memo(() => {
             }
           ]}
         />
-        <ThemeLegend isOpen={showLegend} onMinimize={() => toggleLegend(false)} />
+        {currentRoute !== 'galaxies' && (
+          <ThemeLegend isOpen={showLegend} onMinimize={() => toggleLegend(false)} />
+        )}
         
         <NocStatusBar status={status} error={error} />
 

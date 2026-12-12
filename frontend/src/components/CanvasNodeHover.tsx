@@ -1,5 +1,5 @@
 import React, { forwardRef, useImperativeHandle, useRef } from 'react';
-import { galaxyForAddress } from '../network/galaxies';
+import { liveGalaxyLabel } from '../network/galaxyMembership';
 import type { NetworkIdentity } from '../network/networkIdentity';
 
 export type CanvasNodeHoverHandle = {
@@ -22,12 +22,12 @@ export const CanvasNodeHover = forwardRef<CanvasNodeHoverHandle>((_, handleRef) 
       if (!root) return;
       const rawName = identity.kind === 'unmapped' ? '' : identity.rawName;
       const role = identity.kind === 'team' || identity.kind === 'infrastructure' ? identity.role ?? '' : '';
-      const galaxy = identity.kind === 'unmapped' ? galaxyForAddress(ip) : null;
-      const identityKey = `${ip}:${identity.groupKey}:${rawName}:${role}:${galaxy?.groupKey ?? ''}`;
+      const galaxyLabel = liveGalaxyLabel({ id: ip, networkIdentity: identity });
+      const identityKey = `${ip}:${identity.groupKey}:${rawName}:${role}:${galaxyLabel ?? ''}`;
       if (identityRef.current !== identityKey) {
         identityRef.current = identityKey;
         if (ipRef.current) ipRef.current.textContent = ip;
-        if (groupRef.current) groupRef.current.textContent = galaxy?.label ?? identityLabel(identity);
+        if (groupRef.current) groupRef.current.textContent = galaxyLabel ?? identityLabel(identity);
         if (rawRef.current) rawRef.current.textContent = identity.kind === 'unmapped' ? 'Unmapped' : identity.rawName;
         if (roleRef.current) {
           roleRef.current.textContent = identity.kind === 'team' || identity.kind === 'infrastructure' ? identity.role ?? '' : '';

@@ -199,6 +199,24 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
           )}
           Inspector
         </a>
+        <a
+          href="#galaxies"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            minHeight: '34px',
+            padding: '0 14px',
+            borderRadius: 'var(--radius-md, 8px)',
+            background: currentRoute === 'galaxies' ? 'var(--sidebar-accent, rgba(255,255,255,0.1))' : 'transparent',
+            color: currentRoute === 'galaxies' ? 'var(--text-hi, #fff)' : 'var(--text-muted, rgba(255,255,255,0.65))',
+            font: 'var(--type-ui)',
+            textDecoration: 'none',
+            border: currentRoute === 'galaxies' ? 'var(--border-control, 1px solid rgba(255,255,255,0.15))' : '1px solid transparent',
+          }}
+        >
+          Clouds
+        </a>
       </nav>
 
       {/* Right side operational controls & metrics */}

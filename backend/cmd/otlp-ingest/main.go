@@ -21,6 +21,7 @@ import (
 	traces "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	status "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
+	"vibes-network-visualizer/internal/otelconn"
 )
 
 const maxBatch = 8 << 20
@@ -52,7 +53,7 @@ func openStore(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-func receiver(db *sql.DB, token string) http.Handler {
+func receiver(db *sql.DB, token string, conn *otelconn.Connector) http.Handler {
 	tokenHash := sha256.Sum256([]byte("Bearer " + token))
 	mux := http.NewServeMux()
 	for signal, factory := range map[string]func() proto.Message{
@@ -103,7 +104,8 @@ func receiver(db *sql.DB, token string) http.Handler {
 				fail(w, http.StatusUnsupportedMediaType, 3, "unsupported content encoding")
 				return
 			}
-			if err := proto.Unmarshal(payload, factory()); err != nil {
+			decoded := factory()
+			if err := proto.Unmarshal(payload, decoded); err != nil {
 				fail(w, http.StatusBadRequest, 3, "invalid OTLP batch")
 				return
 			}
@@ -115,6 +117,11 @@ func receiver(db *sql.DB, token string) http.Handler {
 				log.Printf("store %s batch: %v", signal, err)
 				fail(w, http.StatusServiceUnavailable, 14, "telemetry store unavailable")
 				return
+			}
+			if conn != nil {
+				if err := conn.Publish(r.Context(), otelconn.Signal(signal), digest[:], decoded); err != nil {
+					log.Printf("otel connector %s: %s", signal, err.Error())
+				}
 			}
 			// Each successful OTLP export response is an empty protobuf message.
 			w.Header().Set("Content-Type", "application/x-protobuf")
@@ -148,8 +155,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	conn := otelconn.New()
+	if err := otelconn.Attach(conn); err != nil {
+		log.Fatal(err)
+	}
 	server := &http.Server{
-		Addr: *addr, Handler: receiver(db, token),
+		Addr: *addr, Handler: receiver(db, token, conn),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second,
 	}
 	log.Printf("OTLP ingestion listening on %s", *addr)

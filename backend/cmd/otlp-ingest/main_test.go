@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,10 +12,12 @@ import (
 	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	traces "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	common "go.opentelemetry.io/proto/otlp/common/v1"
 	logData "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricData "go.opentelemetry.io/proto/otlp/metrics/v1"
 	traceData "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
+	"vibes-network-visualizer/internal/otelconn"
 )
 
 func TestReceiverPersistsAllSignals(t *testing.T) {
@@ -24,7 +27,7 @@ func TestReceiverPersistsAllSignals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	handler := receiver(db, "test-token")
+	handler := receiver(db, "test-token", nil)
 	cases := map[string]proto.Message{
 		"metrics": &metrics.ExportMetricsServiceRequest{ResourceMetrics: []*metricData.ResourceMetrics{{}}},
 		"traces":  &traces.ExportTraceServiceRequest{ResourceSpans: []*traceData.ResourceSpans{{}}},
@@ -67,5 +70,59 @@ func TestReceiverPersistsAllSignals(t *testing.T) {
 		if count != 1 || !bytes.Equal(stored, payload) {
 			t.Fatalf("%s: count = %d, stored payload = %x", signal, count, stored)
 		}
+	}
+}
+
+func TestReceiverPublishesToConnector(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telemetry.db")
+	db, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn := otelconn.New()
+	var got otelconn.Batch
+	if _, err := conn.Use("future-zone", func(_ context.Context, batch otelconn.Batch) error {
+		got = batch
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := receiver(db, "test-token", conn)
+	message := &metrics.ExportMetricsServiceRequest{ResourceMetrics: []*metricData.ResourceMetrics{{
+		ScopeMetrics: []*metricData.ScopeMetrics{{
+			Metrics: []*metricData.Metric{{
+				Name: "venue.future.score",
+				Unit: "1",
+				Data: &metricData.Metric_Gauge{Gauge: &metricData.Gauge{DataPoints: []*metricData.NumberDataPoint{{
+					Value: &metricData.NumberDataPoint_AsDouble{AsDouble: 1},
+					Attributes: []*common.KeyValue{
+						{Key: "future.zone", Value: &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: "hall-a"}}},
+					},
+				}}}},
+			}},
+		}},
+	}}}
+	payload, err := proto.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/v1/metrics", bytes.NewReader(payload))
+	request.Header.Set("Authorization", "Bearer test-token")
+	request.Header.Set("Content-Type", "application/x-protobuf")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+	if len(got.Records) != 1 || got.Records[0].Name != "venue.future.score" || !got.Records[0].HasNumber {
+		t.Fatalf("batch = %+v", got)
+	}
+	zone, ok := otelconn.Lookup(got.Records[0], "future.zone")
+	if !ok || zone.Text != "hall-a" {
+		t.Fatalf("zone = %+v", zone)
+	}
+	if len(got.Digest) != 32 {
+		t.Fatalf("digest length = %d", len(got.Digest))
 	}
 }
