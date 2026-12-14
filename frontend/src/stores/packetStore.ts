@@ -72,7 +72,7 @@ export const usePacketStore = create<PacketState>((set, get) => ({
 
     // Set up flush timeout if not already set
     if (!batchTimeout) {
-      batchTimeout = setTimeout(flushPacketBatch, 50); // Batch every 50ms
+      batchTimeout = window.setTimeout(flushPacketBatch, 50); // Batch every 50ms
     }
   },
   

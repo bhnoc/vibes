@@ -8,7 +8,8 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { formatGeoLabel, getGeo, isExternalIPv4, requestGeo } from '../utils/geoLookup';
 import { networkIdentityColor } from '../network/networkIdentity';
 import { CanvasNodeHover, type CanvasNodeHoverHandle } from './CanvasNodeHover';
-import { Projectile, computeProjectiles, drawCoreShape, projectilePalette } from './projectiles';
+import { Projectile, computeProjectiles, drawProjectile, projectilePalette } from './projectiles';
+import { drawConnectionStroke } from './connectionStroke';
 import { ambientFlow, edgeControlPoint, edgePhase, pointOnEdge, recordEdgeActivity, type EdgeActivity } from './edgeFlow';
 
 // Shots per edge / on screen. A poller volley is ~100 connections at once, so the
@@ -20,11 +21,7 @@ const SHOTS_GLOBAL = 800;
 // room to zoom in. zoom = 1/WORLD_SCALE with pan (0,0) maps world → viewport 1:1.
 const FIT_ZOOM = 1 / WORLD_SCALE;
 
-// Global exported function or event emitter / store helper so packet ingestion can spawn projectiles
-let globalSpawnProjectile: ((p: Projectile) => void) | null = null;
-export function spawnProjectile(p: Projectile) {
-  globalSpawnProjectile?.(p);
-}
+import { subscribeProjectiles } from './projectiles';
 
 export const CanvasNetworkRenderer: React.FC = React.memo(() => {
   const canvasRef    = useRef<HTMLCanvasElement>(null);
@@ -41,16 +38,13 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
   const { layoutNodes, layoutEdges, tick } = useGraphLayout();
 
   useEffect(() => {
-    globalSpawnProjectile = (p: Projectile) => {
+    return subscribeProjectiles((p: Projectile) => {
       projectilesRef.current = computeProjectiles(projectilesRef.current, [p], SHOTS_PER_EDGE, SHOTS_GLOBAL);
       const activity = edgeActivityRef.current;
       activity.set(p.edgeKey, recordEdgeActivity(
         activity.get(p.edgeKey), p.edgeKey, p.sourceId, p.targetId, p.color, p.duration, p.startTime / 1000,
       ));
-    };
-    return () => {
-      globalSpawnProjectile = null;
-    };
+    });
   }, []);
 
   // Active theme read per-frame via a ref so switching recolors instantly
@@ -143,28 +137,12 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       const tgt = nodes.get(edge.targetId);
       if (!src || !tgt || edge.alpha <= 0) return;
 
-      const proto = edge.protocol?.toLowerCase() ?? '';
       const degree = Math.max(edgeDegree.get(edge.sourceId) ?? 1, edgeDegree.get(edge.targetId) ?? 1);
-      const degreeAlpha = Math.max(0.5, Math.min(1, Math.sqrt(24 / degree)));
-      const weightBoost = Math.max(0.75, Math.min(1.4, Math.sqrt(edge.weight)));
-      const edgeAlpha = Math.min(1, edge.alpha * degreeAlpha * weightBoost);
-      // Thickness comes from layout (peer-relative throughput). Mild weight
-      // boost keeps busy flows readable without fighting the sizing model.
-      const baseWidth = edge.thickness ?? Math.max(1, Math.min(4, 1 + Math.log1p(edge.weight)));
-      // Cap high enough for Experimental edge-width intensity (up to ~2× default span).
-      const weightedWidth = Math.min(18, baseWidth * Math.max(0.85, Math.min(1.25, weightBoost)));
-      const lineWidth = proto === 'icmp' ? Math.max(1, weightedWidth - 0.75) : weightedWidth;
-
       const control = edgeControlPoint(edge.sourceId, src, edge.targetId, tgt);
       const pairKey = edge.sourceId < edge.targetId ? `${edge.sourceId}<->${edge.targetId}` : `${edge.targetId}<->${edge.sourceId}`;
       edgeVisibility.set(pairKey, Math.max(edgeVisibility.get(pairKey) ?? 0, edge.alpha));
       if (linesEnabled) {
-        ctx.strokeStyle = edgeColor(proto, edgeAlpha, theme);
-        ctx.lineWidth   = lineWidth;
-        ctx.beginPath();
-        ctx.moveTo(src.x, src.y);
-        ctx.quadraticCurveTo(control.x, control.y, tgt.x, tgt.y);
-        ctx.stroke();
+        drawConnectionStroke(ctx, src, tgt, control, edge, degree, theme);
       }
 
       // Queue port/protocol labels for the overlay pass. Show ALL when zoomed
@@ -247,25 +225,7 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
         const shotControl = edgeControlPoint(p.sourceId, srcNode, p.targetId, tgtNode);
         const { x: px, y: py } = pointOnEdge(srcNode, tgtNode, shotControl, progress);
 
-        // Glow halo radius from log1p(orig_bytes + resp_bytes)
-        const totalBytes = p.origBytes + p.respBytes;
-        const haloRadius = Math.max(6, Math.min(24, 3 + Math.log1p(totalBytes) * 1.5)) * px1;
-        const coreRadius = Math.max(2.5, Math.min(7, 2 + Math.log1p(totalBytes) * 0.35)) * px1;
-
-        // Radial gradient halo, lifted so dark infrastructure greys still glow
-        const palette = projectilePalette(p.color);
-        const gradient = ctx.createRadialGradient(px, py, 0, px, py, haloRadius);
-        gradient.addColorStop(0, palette.haloInner);
-        gradient.addColorStop(0.36, palette.haloMid);
-        gradient.addColorStop(1, 'rgba(0,0,0,0)');
-
-        ctx.fillStyle = gradient;
-        ctx.beginPath();
-        ctx.arc(px, py, haloRadius, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Core shape
-        drawCoreShape(ctx, p.shape, px, py, coreRadius, palette.core, palette.core);
+        drawProjectile(ctx, p, px, py, px1);
 
         activeProjectiles.push(p);
       }

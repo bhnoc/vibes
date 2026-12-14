@@ -1,0 +1,26 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+      http:
+        endpoint: 127.0.0.1:4318
+
+exporters:
+  otlphttp/vibes:
+    endpoint: http://127.0.0.1:14318
+    headers:
+      Authorization: "Bearer ${env:VIBES_OTLP_TOKEN}"
+    compression: gzip
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      exporters: [otlphttp/vibes]
+    traces:
+      receivers: [otlp]
+      exporters: [otlphttp/vibes]
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp/vibes]

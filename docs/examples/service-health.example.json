@@ -1,0 +1,18 @@
+{
+  "example": true,
+  "nodes": {
+    "192.168.1.10": {
+      "testId": "registration",
+      "testName": "Registration portal",
+      "agentId": "venue-east",
+      "agentName": "Venue east monitoring agent",
+      "zone": "Venue east",
+      "maxAgeSeconds": 300,
+      "samples": [
+        {"at": "2026-12-08T16:17:00Z", "latencyMs": 45, "state": "healthy"},
+        {"at": "2026-12-08T16:20:00Z", "latencyMs": 130, "state": "degraded"},
+        {"at": "2026-12-08T16:22:00Z", "latencyMs": 184, "state": "degraded"}
+      ]
+    }
+  }
+}

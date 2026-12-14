@@ -306,7 +306,7 @@ export const IPDebugPage: React.FC = () => {
           clearTimeout(existingNode.timeoutId)
         }
         
-        const timeoutId = setTimeout(() => {
+        const timeoutId = window.setTimeout(() => {
           setNodes(currentNodes => {
             const updatedNodes = new Map(currentNodes)
             const nodeToUpdate = updatedNodes.get(ip)
@@ -328,7 +328,7 @@ export const IPDebugPage: React.FC = () => {
       } else {
         const position = generateRandomPosition()
         
-        const timeoutId = setTimeout(() => {
+        const timeoutId = window.setTimeout(() => {
           setNodes(currentNodes => {
             const updatedNodes = new Map(currentNodes)
             const nodeToUpdate = updatedNodes.get(ip)

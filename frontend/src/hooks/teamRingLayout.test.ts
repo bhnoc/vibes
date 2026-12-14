@@ -25,6 +25,16 @@ describe('team ring layout', () => {
     expect(a.get('team-0')!.y).toBeCloseTo(-1000 * TEAM_RING);
   });
 
+  it('puts each cloud and each other AS on the outer ring as its own galaxy', () => {
+    const homes = teamRingHomes(['team-0', 'galaxy:aws', 'galaxy:azure', 'galaxy:gcp', 'galaxy:as:AS13335'], frame);
+    for (const key of ['galaxy:aws', 'galaxy:azure', 'galaxy:gcp', 'galaxy:as:AS13335']) {
+      expect(dist(homes.get(key)!)).toBeCloseTo(1000 * OUTER_RING);
+    }
+    const aws = homes.get('galaxy:aws')!;
+    const azure = homes.get('galaxy:azure')!;
+    expect(Math.hypot(aws.x - azure.x, aws.y - azure.y)).toBeGreaterThan(100);
+  });
+
   it('spreads unmapped hosts around the outer ring by id', () => {
     const p = outerRingSlot(900, frame);
     const q = outerRingSlot(2700, frame);

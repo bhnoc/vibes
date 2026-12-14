@@ -214,3 +214,35 @@ export function projectilePalette(color: string): ProjectilePalette {
     haloMid: `hsla(${hue}, ${saturation}%, ${haloLight}%, 0.3)`,
   };
 }
+
+// Traffic ingestion owns shot creation. Renderers subscribe to the same event.
+const shotListeners = new Set<(shot: Projectile) => void>();
+export function subscribeProjectiles(listener: (shot: Projectile) => void): () => void {
+  shotListeners.add(listener);
+  return () => { shotListeners.delete(listener); };
+}
+export function spawnProjectile(shot: Projectile): void {
+  for (const listener of shotListeners) listener(shot);
+}
+
+export function drawProjectile(ctx: CanvasRenderingContext2D, shot: Projectile, px: number, py: number, px1: number): void {
+  // Glow halo radius from log1p(orig_bytes + resp_bytes)
+  const totalBytes = shot.origBytes + shot.respBytes;
+  const haloRadius = Math.max(6, Math.min(24, 3 + Math.log1p(totalBytes) * 1.5)) * px1;
+  const coreRadius = Math.max(2.5, Math.min(7, 2 + Math.log1p(totalBytes) * 0.35)) * px1;
+
+  // Radial gradient halo, lifted so dark infrastructure greys still glow
+  const palette = projectilePalette(shot.color);
+  const gradient = ctx.createRadialGradient(px, py, 0, px, py, haloRadius);
+  gradient.addColorStop(0, palette.haloInner);
+  gradient.addColorStop(0.36, palette.haloMid);
+  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc(px, py, haloRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Core shape
+  drawCoreShape(ctx, shot.shape, px, py, coreRadius, palette.core, palette.core);
+}
