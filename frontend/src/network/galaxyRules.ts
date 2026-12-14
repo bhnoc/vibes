@@ -56,7 +56,7 @@ type GalaxyDraft = {
 };
 
 export function buildGalaxies(
-  records: CloudTestRecord[],
+  records: readonly CloudTestRecord[],
   distance: number,
   measurement: Measurement,
   protectedNetworks?: ReadonlySet<string>,
