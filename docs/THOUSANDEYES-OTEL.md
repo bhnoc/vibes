@@ -8,6 +8,8 @@ The NOC receives each Black Hat cloud test as OpenTelemetry: the target, the pat
 
 Open two v2 streams, metrics and a network-path trace, and turn them into the optional measurement record the Galaxies view reads. How that view uses the record is in [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md). The receiver that accepts the export is in [OTEL-CONNECTOR.md](OTEL-CONNECTOR.md). It stays generic, so a later feature can subscribe without a new receiver.
 
+The concrete build reference — the exact v2 attribute keys confirmed against the API specification, the `CloudTestRecord` field mapping, the stream-configuration schema, and real values from live cloud tests for fixtures — is in [THOUSANDEYES-OTEL-REFERENCE.md](THOUSANDEYES-OTEL-REFERENCE.md).
+
 Two credentials are involved, and they are not the same secret.
 
 - **ThousandEyes API.** Creating and checking the stream uses `Authorization: Bearer` on `https://api.thousandeyes.com/v7`. Use an API key for the integration. An OAuth bearer token is for a person trying a call, and it carries that person's permissions. The value is shown only when it is created. Pass the account group as `aid` when the caller belongs to more than one group. The caller needs permission to edit streaming integrations, view tests, and view tags.
