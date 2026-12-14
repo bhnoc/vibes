@@ -23,20 +23,22 @@ targets that no ThousandEyes test covers, on demand.
 
 ## Status
 
-The 3D view is implemented: grouping, the distance control, the color scale, zoom
-level-of-detail, and VIBES traffic (Overview byte-identical; in-galaxy and
-cross-galaxy shots both use the shared `drawProjectile`). Outer-galaxy gating is
-implemented too: by default a galaxy exists only for a network a ThousandEyes test
-targets, and the **Show observed WAN** selector reveals observed targets no test
-covers (`combineGalaxies` in `frontend/src/network/trafficGalaxies.ts`).
+The Galaxies view is implemented. Outer galaxies are gated by ThousandEyes test
+targets by default. **Show observed WAN** adds observed non-targeted networks.
+Galaxies orbit the local network without spinning their internal layouts. Focus
+pauses the orbit and shows observed host connections using the Overview strokes
+and projectile path. Cross-galaxy projectiles use the same core shape and glow
+on a camera-facing billboard. Overview retains its existing appearance and
+ambient flow.
 
-One thing is open: the live ThousandEyes feed (#50). The `CloudTestRecord`
-producer and its path into `publishCloudTests` are not built, so
-`/?preview=1#galaxies` uses example records.
+The #50 mapper and snapshot delivery work in a local simulation.
+`/?preview=1#galaxies` uses example measurements. See
+[the live acceptance checklist](THOUSANDEYES-OTEL-REFERENCE.md#live-acceptance-checklist)
+for the remaining merge criteria.
 
 ## Measurement and route details
 
-The input is one record per test. It has the target address, the target network, the path of distinct networks from the agent to that target, delay, jitter, and loss, and the BGP path when the test's BGP layer has sent one. Distance uses the agent path (`network.path.hop.index`, `network.peer.as.number`). The BGP path (`network.as.path`) is the route a monitor sees to the target prefix: monitor on the left, origin on the right. Both stay on the group. Several hops that share an AS number count as one network. An empty agent path means the group stays at distance 0.
+The mapper emits one record per test and agent. It has the target address, the target network, the path of distinct networks from the agent to that target, delay, jitter, and loss, and the BGP path when the test's BGP layer has sent one. Distance uses the agent path (`network.path.hop.index`, `network.peer.as.number`). The BGP path (`network.as.path`) is the route a monitor sees to the target prefix: monitor on the left, origin on the right. Both stay on the group. Several hops that share an AS number count as one network. An empty agent path means the group stays at distance 0.
 
 1. **Build one outer galaxy per targeted network.** By default a galaxy exists for a network only when a ThousandEyes test targets it. Records that share a target network share the galaxy. Name it AWS, Azure, or Google Cloud when the network is that provider; any other network keeps its own name. For the chosen measurement, the galaxy uses the highest value among its tests. A missing value stays missing. Observed WAN targets with no ThousandEyes test appear only when the operator turns on the VIBES selector.
 
@@ -81,7 +83,10 @@ these group by resolved ASN, and a host with no resolved ASN appears under
 When the selector is on, host membership refreshes at most once every 250 ms during
 capture. Each galaxy lists up to 64 hosts. Test targets get priority in that list.
 VIBES events can still display transient endpoints outside the host list for the
-duration of a projectile. A galaxy keeps its assigned place relative to its neighbors while it is present. In the focused view, observed links use the same curved connection strokes as Overview. Projectiles follow those curves, and the links fade with the configured connection lifetime.
+duration of a projectile. A galaxy keeps its assigned place relative to its
+neighbors while it is present. In the focused view, observed links use the
+same curved connection strokes as Overview. Projectiles follow those curves,
+and the links fade with the configured connection lifetime.
 A ThousandEyes-targeted galaxy stays while its test exists; a selector-added galaxy
 is removed when its last observed host ages out. A host point disappears once it is
 outside the visible host list and has no active projectile.

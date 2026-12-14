@@ -22,6 +22,14 @@ One stream carries one signal: `metric`, `trace`, or `log`. `trace` and `log` re
 
 `endpointType` is `grpc` or `http`. A gRPC URL has no path (`https://collector.example.com`). An HTTP URL is the full path the export will call. gRPC is the fit here because both streams can share one host. Delivery is best effort: retries run for at most 30 seconds, then the measurement is dropped. A full collector queue also drops data. At most 30 streams are allowed per account group and data model version. Shared tests are not streamed. After save, status is Pending, then Connected, or Failing. Read it back with `GET /v7/streams/{id}` and `streamStatus`.
 
+## Status
+
+The local mapper and delivery to Galaxies are implemented. The synthetic
+pipeline test covers ingestion, correlation, recoloring, and a separate VIBES
+connection. The remaining work is live stream setup and validation. See
+[local delivery](THOUSANDEYES-OTEL-REFERENCE.md#local-delivery-for-50) and the
+[live acceptance checklist](THOUSANDEYES-OTEL-REFERENCE.md#live-acceptance-checklist).
+
 ## What to read from metrics
 
 Agent-to-server, and the network layer of an HTTP or page-load test when network measurements are on:

@@ -19,7 +19,7 @@ uses the record). The record shape itself is `CloudTestRecord` in
 The keys below are confirmed against the ThousandEyes for OpenTelemetry API
 specification v7.0.118 (the `v2` metric and attribute enumerations) and the public
 data-model-v2 docs, and the example values come from a live tenant pull of two
-cloud tests on 2026-12-14. The local mapper and snapshot delivery are implemented for fixture testing.
+cloud tests on 2026-12-14. The local mapper and snapshot delivery passed synthetic end-to-end testing.
 Live stream configuration and acceptance are pending #50.
 
 ## Attribute catalog (confirmed, data model v2)
@@ -134,3 +134,37 @@ within two minutes of the latest metric for that test and agent. Check this
 window against the actual test interval and the first matched exports. The
 raw OTLP SQLite store remains available for capture inspection. The live
 acceptance check still requires a real connection and a live recolor.
+
+## Verification and handoff
+
+The local simulation ran the real OTLP ingester, SQLite store, VIBES backend,
+and Galaxies page. It submitted an authenticated synthetic v2 path trace and
+two metrics batches for one agent, with two targets in the same ASN. A latency
+update from 12 to 300 ms recolored the existing galaxy and emitted no
+projectiles. A separate synthetic Zeek connection entered through the TCP
+feed and produced one directional projectile on the same curved stroke used
+by Overview. The stroke remained visible after the projectile ended. The
+wide view was also checked for orbital movement.
+
+Run `go test ./...` under `backend` with Go, a C compiler and libpcap
+development headers. The capture tests require local loopback listeners.
+Run `npm test` and `npm run build` under `frontend`. If Node exposes an
+incomplete Web Storage stub, run Vitest with it disabled (for example
+`node --no-experimental-webstorage node_modules/vitest/vitest.mjs run` on
+Node 24).
+
+## Live acceptance checklist
+
+- [ ] Configure the two v2 streams for a known test and agent. Send **Metrics**
+  and **Network Path** to the authenticated TLS Collector and verify both
+  arrive in the OTLP SQLite store.
+- [ ] Inspect a real pair of batches for the same test and agent. Confirm
+  that the API snapshot has the expected target, path, and metric units.
+  Check the trace matching window against the test cadence.
+- [ ] In `/#galaxies`, observe a real connection and verify one shot follows
+  its source-to-destination stroke. Then confirm a real measurement updates
+  the correct galaxy with zero additional shots.
+
+Keep [PR #51](https://github.com/bhnoc/vibes/pull/51) on hold until the live
+checks pass. The red-shift proposal is tracked separately in
+[GALAXY-REDSHIFT.md](GALAXY-REDSHIFT.md).
