@@ -1,16 +1,29 @@
 # Galaxies view
 
-Galaxies shows public WAN hosts from the active VIBES feed. It groups known
-hosts by ASN and labels recognized providers such as AWS, Azure, and Google
-Cloud. Public IPv4 hosts without a resolved ASN appear under **WAN · Unknown
-network**. Selecting a galaxy and zooming in reveals individual hosts and
-their directed VIBES traffic. Overview uses the same projectile drawing code.
+## Goal
 
-Telemetry is optional. Any producer can supply normalized
-`CloudTestRecord` values via `publishCloudTests`. The current ThousandEyes
-mapping is documented in [THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md).
-Measurements enrich the groups with color and route details. An exact target
-address or claimed ASN associates observed hosts with its telemetry group.
+Galaxies shows public WAN hosts from the live VIBES feed as groups outside the
+teams, grouped by network (ASN) and labeled AWS, Azure, or Google Cloud when
+recognized. ThousandEyes measurements color each group by the chosen metric and
+add route details. VIBES animates observed connections between hosts, within and
+across groups. The Overview map stays as it is.
+
+## Objective
+
+Draw those galaxies from the live feed, optionally enriched by the two
+ThousandEyes OpenTelemetry v2 streams in #50. Telemetry is optional: the view
+groups observed hosts on its own, and a `CloudTestRecord` enriches a group with
+color and route details. Any producer can supply normalized `CloudTestRecord`
+values via `publishCloudTests`; the ThousandEyes mapping is in
+[THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md). An exact target address or claimed
+ASN associates observed hosts with its telemetry group.
+
+## Status
+
+The view is implemented: grouping, distance, color, zoom level-of-detail, and
+VIBES traffic (Overview byte-identical; in-galaxy and cross-galaxy shots both use
+the shared `drawProjectile`). The live ThousandEyes feed is pending #50, so the
+`/?preview=1#galaxies` preview uses example records, not a live stream.
 
 ## Measurement and route details
 
