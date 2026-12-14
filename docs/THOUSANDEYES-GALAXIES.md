@@ -2,40 +2,49 @@
 
 ## Goal
 
-Galaxies shows public WAN hosts from the live VIBES feed as groups outside the
-teams, grouped by network (ASN) and labeled AWS, Azure, or Google Cloud when
-recognized. ThousandEyes measurements color each group by the chosen metric and
-add route details. VIBES animates observed connections between hosts, within and
-across groups. The Overview map stays as it is.
+Galaxies is an optional view. The VIBES engine stays the primary display, with the
+local network as the central galaxy. Each network that a ThousandEyes test targets
+appears as an outer galaxy, grouped by our rules (network/ASN, labeled AWS, Azure,
+or Google Cloud when recognized) and arranged by distance from the target in hops.
+ThousandEyes measurements color each galaxy by the chosen metric. VIBES animates
+observed connections between hosts, within and across galaxies, with the original
+laser beams. The Overview map stays as it is.
 
 ## Objective
 
-Draw those galaxies from the live feed, optionally enriched by the two
-ThousandEyes OpenTelemetry v2 streams in #50. Telemetry is optional: the view
-groups observed hosts on its own, and a `CloudTestRecord` enriches a group with
-color and route details. Any producer can supply normalized `CloudTestRecord`
-values via `publishCloudTests`; the ThousandEyes mapping is in
-[THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md). An exact target address or claimed
-ASN associates observed hosts with its telemetry group.
+By default an outer galaxy exists only when a ThousandEyes test targets that
+network, so the view stays curated rather than filling with every observed
+destination. The two OpenTelemetry v2 streams in #50 supply the target, its
+network, the path of networks by hop distance, the measurements, and the BGP path
+as a `CloudTestRecord` (`frontend/src/network/galaxyRules.ts`). VIBES supplies the
+host-to-host traffic and the observed hosts that sit inside those galaxies. An
+optional VIBES data source and a selector let an operator reveal observed WAN
+targets that no ThousandEyes test covers, on demand.
 
 ## Status
 
-The view is implemented: grouping, distance, color, zoom level-of-detail, and
-VIBES traffic (Overview byte-identical; in-galaxy and cross-galaxy shots both use
-the shared `drawProjectile`). The live ThousandEyes feed is pending #50, so the
-`/?preview=1#galaxies` preview uses example records, not a live stream.
+The 3D view is implemented: grouping, the distance control, the color scale, zoom
+level-of-detail, and VIBES traffic (Overview byte-identical; in-galaxy and
+cross-galaxy shots both use the shared `drawProjectile`). Two things are open:
+
+1. The live ThousandEyes feed (#50): the `CloudTestRecord` producer and its path
+   into `publishCloudTests` are not built, so `/?preview=1#galaxies` uses example
+   records.
+2. Outer-galaxy gating (#49): the current build groups every observed WAN host
+   automatically. It needs to become ThousandEyes-test-gated by default, with an
+   optional VIBES selector to reveal non-targeted WAN galaxies.
 
 ## Measurement and route details
 
 The input is one record per test. It has the target address, the target network, the path of distinct networks from the agent to that target, delay, jitter, and loss, and the BGP path when the test's BGP layer has sent one. Distance uses the agent path (`network.path.hop.index`, `network.peer.as.number`). The BGP path (`network.as.path`) is the route a monitor sees to the target prefix: monitor on the left, origin on the right. Both stay on the group. Several hops that share an AS number count as one network. An empty agent path means the group stays at distance 0.
 
-1. **Build one group per target network.** Records that share a target network share the group. Name it AWS, Azure, or Google Cloud when the network is that provider. Any other network keeps its own name. For the chosen measurement, the group uses the highest value among its tests. A missing value stays missing.
+1. **Build one outer galaxy per targeted network.** By default a galaxy exists for a network only when a ThousandEyes test targets it. Records that share a target network share the galaxy. Name it AWS, Azure, or Google Cloud when the network is that provider; any other network keeps its own name. For the chosen measurement, the galaxy uses the highest value among its tests. A missing value stays missing. Observed WAN targets with no ThousandEyes test appear only when the operator turns on the VIBES selector.
 
-2. **Apply the distance.** Distance counts networks from the target back along the path. 0 is the target network only. Raising it pulls the next networks into this same group. Lowering it lets them out. A network that two groups can both reach joins the closer target. An equal distance stays in the local group. Team machines stay in their team groups.
+2. **Apply the distance.** Distance counts networks from the target back along the path. 0 is the target network only. Raising it pulls the next networks into this same galaxy. Lowering it lets them out. A network that two galaxies can both reach joins the closer target. An equal distance stays in the local group. Team machines stay in their team groups.
 
-3. **Draw the 3D view.** The local group is the center. Galaxies sit outside it. Observed hosts and measured target addresses are points inside their galaxy.
+3. **Draw the 3D view.** The local network is the center. Outer galaxies sit outside it. Observed hosts and measured target addresses are points inside their galaxy.
 
-4. **Color the group by the chosen measurement.** The choice is delay, jitter, or loss. Delay is the default. The blend passes through the halfway stop: hue 240 at the low end, hue 120 at halfway, hue 0 at the high end, then stays at 0. No reading for the chosen measurement leaves the ordinary color. Changing the distance does not change the color.
+4. **Color the galaxy by the chosen measurement.** The choice is delay, jitter, or loss. Delay is the default. The blend passes through the halfway stop: hue 240 at the low end, hue 120 at halfway, hue 0 at the high end, then stays at 0. No reading for the chosen measurement leaves the galaxy a neutral color. Changing the distance does not change the color.
 
    | Measurement | Source field | Low, blue | Halfway | High, red |
    | --- | --- | --- | --- | --- |
@@ -43,14 +52,15 @@ The input is one record per test. It has the target address, the target network,
    | Jitter | `network.jitter`, already ms | 0 ms | 30 ms | 60 ms |
    | Loss | `network.loss`, percent | 0% | 1% | 5% |
 
-5. **Cut text with camera distance.** Far: the group name. Middle: the name and the chosen measurement. Close: the addresses, the network names, and the BGP path. Drop labels that overlap. The group name stays. Hover or click shows the rest, including the BGP path, at any distance.
+5. **Cut text with camera distance.** Far: the galaxy name. Middle: the name and the chosen measurement. Close: the addresses, the network names, and the BGP path. Drop labels that overlap. The galaxy name stays. Hover or click shows the rest, including the BGP path, at any distance.
 
-6. **Render VIBES traffic.** Subscribe to the same directed projectile events as Overview. Each observed connection retains its source, destination and travel time. A measurement from any source can update membership or color without firing a shot. The measurement-only preview is quiet.
+6. **Render VIBES traffic.** Subscribe to the same directed projectile events as Overview, using the same shot drawing. Each observed connection animates once from its source to its destination, including two hosts inside one galaxy. A measurement update can recolor a galaxy with zero shots.
 
-Acceptance: with a VIBES feed and no measurements, public hosts appear in neutral
-galaxies and observed connections animate. A measurement-only update recolors a
-galaxy with zero shots. One VIBES connection sends one shot between its actual
-endpoints, including two hosts within a single galaxy.
+Acceptance: with the feed, a ThousandEyes-targeted network appears as a colored
+outer galaxy; a measurement-only update recolors it with zero shots; one VIBES
+connection sends one shot between its actual endpoints, including two hosts within
+a single galaxy; and the optional VIBES selector reveals observed non-targeted WAN
+galaxies when turned on. The Overview map is unchanged.
 
 ## Verify traffic inside a galaxy
 
@@ -58,17 +68,20 @@ Open `/?preview=1#galaxies`, select AWS, and zoom in until the two AWS host
 addresses are visible. The preview stays quiet until you click **Demo traffic
 inside AWS**. One VIBES projectile should travel from `52.95.110.1` to
 `52.95.110.2`, using the same core shape and glow as Overview. Changing the
-measurement should recolor the group without moving the camera or firing a shot.
+measurement should recolor the galaxy without moving the camera or firing a shot.
 Zoom back out and click **Demo laser: AWS → Azure** to check the cross-galaxy view.
 
-## Live feed behavior
+## Selector and live feed behavior
 
-Host membership refreshes at most once every 250 ms during capture. Each galaxy
-lists up to 64 hosts, including the unresolved WAN group. Test targets get
-priority in that list. VIBES events can still display transient endpoints
-outside the host list for the duration of a projectile.
+By default the outer galaxies are exactly the networks that ThousandEyes tests
+target. The optional VIBES selector adds observed WAN targets that no test covers;
+these group by resolved ASN, and a host with no resolved ASN appears under
+**WAN · Unknown network**.
 
-A galaxy keeps its ring position while it is present. When its last observed
-host ages out, the view removes the galaxy unless it still has a telemetry
-record. A host point disappears once it is outside the visible host list and
-has no active projectile.
+When the selector is on, host membership refreshes at most once every 250 ms during
+capture. Each galaxy lists up to 64 hosts. Test targets get priority in that list.
+VIBES events can still display transient endpoints outside the host list for the
+duration of a projectile. A galaxy keeps its ring position while it is present.
+A ThousandEyes-targeted galaxy stays while its test exists; a selector-added galaxy
+is removed when its last observed host ages out. A host point disappears once it is
+outside the visible host list and has no active projectile.
