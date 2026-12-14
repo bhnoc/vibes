@@ -9,6 +9,7 @@ import { formatGeoLabel, getGeo, isExternalIPv4, requestGeo } from '../utils/geo
 import { networkIdentityColor } from '../network/networkIdentity';
 import { CanvasNodeHover, type CanvasNodeHoverHandle } from './CanvasNodeHover';
 import { Projectile, computeProjectiles, drawProjectile, projectilePalette } from './projectiles';
+import { drawConnectionStroke } from './connectionStroke';
 import { ambientFlow, edgeControlPoint, edgePhase, pointOnEdge, recordEdgeActivity, type EdgeActivity } from './edgeFlow';
 
 // Shots per edge / on screen. A poller volley is ~100 connections at once, so the
@@ -136,28 +137,12 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
       const tgt = nodes.get(edge.targetId);
       if (!src || !tgt || edge.alpha <= 0) return;
 
-      const proto = edge.protocol?.toLowerCase() ?? '';
       const degree = Math.max(edgeDegree.get(edge.sourceId) ?? 1, edgeDegree.get(edge.targetId) ?? 1);
-      const degreeAlpha = Math.max(0.5, Math.min(1, Math.sqrt(24 / degree)));
-      const weightBoost = Math.max(0.75, Math.min(1.4, Math.sqrt(edge.weight)));
-      const edgeAlpha = Math.min(1, edge.alpha * degreeAlpha * weightBoost);
-      // Thickness comes from layout (peer-relative throughput). Mild weight
-      // boost keeps busy flows readable without fighting the sizing model.
-      const baseWidth = edge.thickness ?? Math.max(1, Math.min(4, 1 + Math.log1p(edge.weight)));
-      // Cap high enough for Experimental edge-width intensity (up to ~2× default span).
-      const weightedWidth = Math.min(18, baseWidth * Math.max(0.85, Math.min(1.25, weightBoost)));
-      const lineWidth = proto === 'icmp' ? Math.max(1, weightedWidth - 0.75) : weightedWidth;
-
       const control = edgeControlPoint(edge.sourceId, src, edge.targetId, tgt);
       const pairKey = edge.sourceId < edge.targetId ? `${edge.sourceId}<->${edge.targetId}` : `${edge.targetId}<->${edge.sourceId}`;
       edgeVisibility.set(pairKey, Math.max(edgeVisibility.get(pairKey) ?? 0, edge.alpha));
       if (linesEnabled) {
-        ctx.strokeStyle = edgeColor(proto, edgeAlpha, theme);
-        ctx.lineWidth   = lineWidth;
-        ctx.beginPath();
-        ctx.moveTo(src.x, src.y);
-        ctx.quadraticCurveTo(control.x, control.y, tgt.x, tgt.y);
-        ctx.stroke();
+        drawConnectionStroke(ctx, src, tgt, control, edge, degree, theme);
       }
 
       // Queue port/protocol labels for the overlay pass. Show ALL when zoomed

@@ -42,7 +42,7 @@ The input is one record per test. It has the target address, the target network,
 
 2. **Apply the distance.** Distance counts networks from the target back along the path. 0 is the target network only. Raising it pulls the next networks into this same galaxy. Lowering it lets them out. A network that two galaxies can both reach joins the closer target. An equal distance stays in the local group. Team machines stay in their team groups.
 
-3. **Draw the 3D view.** The local network is the center. Outer galaxies sit outside it. Observed hosts and measured target addresses are points inside their galaxy.
+3. **Draw the 3D view.** The local network is the center. Outer galaxies orbit slowly at stable ring positions, with each host layout holding its orientation. Focusing a galaxy pauses the orbit. Observed hosts and measured target addresses are points inside their galaxy.
 
 4. **Color the galaxy by the chosen measurement.** The choice is delay, jitter, or loss. Delay is the default. The blend passes through the halfway stop: hue 240 at the low end, hue 120 at halfway, hue 0 at the high end, then stays at 0. No reading for the chosen measurement leaves the galaxy a neutral color. Changing the distance does not change the color.
 
@@ -81,7 +81,7 @@ these group by resolved ASN, and a host with no resolved ASN appears under
 When the selector is on, host membership refreshes at most once every 250 ms during
 capture. Each galaxy lists up to 64 hosts. Test targets get priority in that list.
 VIBES events can still display transient endpoints outside the host list for the
-duration of a projectile. A galaxy keeps its ring position while it is present.
+duration of a projectile. A galaxy keeps its assigned place relative to its neighbors while it is present. In the focused view, observed links use the same curved connection strokes as Overview. Projectiles follow those curves, and the links fade with the configured connection lifetime.
 A ThousandEyes-targeted galaxy stays while its test exists; a selector-added galaxy
 is removed when its last observed host ages out. A host point disappears once it is
 outside the visible host list and has no active projectile.

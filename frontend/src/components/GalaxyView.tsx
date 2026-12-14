@@ -3,11 +3,16 @@
 import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import * as THREE from 'three';
 import { computeProjectiles, drawProjectile, subscribeProjectiles, type Projectile } from './projectiles';
-import { edgeControlPoint, pointOnEdge } from './edgeFlow';
+import { edgeControlPoint, pointOnEdge, type Point } from './edgeFlow';
+import { drawConnectionStroke } from './connectionStroke';
 import { geoAsn, UNKNOWN_WAN_GROUP } from '../network/trafficGalaxies';
 import { getGeo, isExternalIPv4 } from '../utils/geoLookup';
 import { syncGalaxyAngles } from './galaxyRing';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useNetworkStore, type Connection } from '../stores/networkStore';
+import { usePhysicsStore } from '../stores/physicsStore';
+import { useThemeStore } from '../stores/themeStore';
+import { calculateRelativeEdgeWidth } from '../utils/messageUtils';
 
 // JSX factory for this file. Drops the dev transform's bookkeeping props.
 function jsx(type: React.ElementType, props: Record<string, unknown> | null, ...children: ReactNode[]): JSX.Element {
@@ -51,6 +56,7 @@ type LabelItem = {
 const LOCAL_COLOR = '#5c6b7a';
 const NEUTRAL_COLOR = '#8b93a7';
 const RING_RADIUS = 18;
+const ORBIT_RADIANS_PER_SECOND = 0.055;
 const LABEL_HEIGHT = 20;
 
 const HSL_COLOR = /^hsla?\(\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)\s*,\s*(?:\d+(?:\.\d+)?|\.\d+)%\s*,\s*(?:\d+(?:\.\d+)?|\.\d+)%\s*(?:,\s*(?:\d+(?:\.\d+)?|\.\d+)\s*)?\)$/i;
@@ -250,6 +256,7 @@ export function GalaxyView(props: {
       const cameraOffset = new THREE.Vector3(0, 22, 40);
       const cameraTarget = new THREE.Vector3();
       let focusedId: string | null = null;
+      let orbitPhase = 0;
       camera.position.copy(cameraOffset);
       camera.lookAt(0, 0, 0);
 
@@ -276,7 +283,8 @@ export function GalaxyView(props: {
       const ringGeometry = new THREE.BufferGeometry().setFromPoints(ringPoints);
       const ringMaterial = new THREE.LineBasicMaterial({ color: '#2c3848' });
       trash.push(ringGeometry, ringMaterial);
-      rig.add(new THREE.LineLoop(ringGeometry, ringMaterial));
+      const orbitRing = new THREE.LineLoop(ringGeometry, ringMaterial);
+      rig.add(orbitRing);
 
       const starCount = 180;
       const starPositions = new Float32Array(starCount * 3);
@@ -361,9 +369,7 @@ export function GalaxyView(props: {
             cloud.material.color.set(color);
             cloud.material.emissive.copy(cloud.material.color);
           }
-          const angle = angles.get(group.id) ?? 0;
           const { mesh } = cloud;
-          mesh.position.set(Math.cos(angle) * RING_RADIUS, 0, Math.sin(angle) * RING_RADIUS);
           meshes.push(mesh);
           group.addresses.forEach((id, addressIndex) => {
             if (groupedHosts.has(id)) return;
@@ -551,11 +557,51 @@ export function GalaxyView(props: {
         };
       };
 
+      let previousConnections: Connection[] | undefined;
+      let previousFocus: THREE.Mesh | undefined;
+      let previousMembership = -1;
+      let focusedConnections: Connection[] = [];
+      const drawFocusedConnections = (focus: THREE.Mesh, points: ReadonlyMap<string, Point>) => {
+        const { connections } = useNetworkStore.getState();
+        if (previousConnections !== connections || previousFocus !== focus || previousMembership !== membershipRevision) {
+          previousConnections = connections;
+          previousFocus = focus;
+          previousMembership = membershipRevision;
+          focusedConnections = connections.filter(edge =>
+            edge.source !== edge.target && points.has(edge.source) && points.has(edge.target)
+          );
+        }
+        const { connectionLifetime, edgeWidthIntensity } = usePhysicsStore.getState();
+        const theme = useThemeStore.getState().theme;
+        const now = Date.now();
+        const active = focusedConnections.filter(edge => now - edge.lastActive < connectionLifetime);
+        const degree = new Map<string, number>();
+        const bytesFor = (edge: Connection) => edge.byteCount || edge.size || (edge.weight ?? 1) * 512;
+        let maxBytes = 1;
+        for (const edge of active) {
+          degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
+          degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
+          maxBytes = Math.max(maxBytes, bytesFor(edge));
+        }
+        for (const edge of active) {
+          const source = points.get(edge.source);
+          const target = points.get(edge.target);
+          if (!source || !target) continue;
+          const control = edgeControlPoint(edge.source, source, edge.target, target);
+          drawConnectionStroke(traffic, source, target, control, {
+            protocol: edge.protocol,
+            alpha: Math.max(0, 1 - (now - edge.lastActive) / connectionLifetime),
+            weight: edge.weight ?? 1,
+            thickness: calculateRelativeEdgeWidth(bytesFor(edge), maxBytes, edgeWidthIntensity),
+          }, Math.max(degree.get(edge.source) ?? 1, degree.get(edge.target) ?? 1), theme);
+        }
+      };
+
       const clock = new THREE.Clock();
       const tick = () => {
         frame = requestAnimationFrame(tick);
         const delta = Math.min(clock.getDelta(), 0.05);
-        if (!focusedId) rig.rotation.y += delta * 0.18;
+        if (!focusedId) orbitPhase = (orbitPhase + delta * ORBIT_RADIANS_PER_SECOND) % (2 * Math.PI);
         if (previousGroups !== groupsRef.current) {
           previousGroups = groupsRef.current;
           syncGroups(previousGroups);
@@ -575,6 +621,8 @@ export function GalaxyView(props: {
         }
         const active = selectedIdRef.current;
         for (const [id, cloud] of clouds) {
+          const angle = (angles.get(id) ?? 0) + orbitPhase;
+          cloud.mesh.position.set(Math.cos(angle) * RING_RADIUS, 0, Math.sin(angle) * RING_RADIUS);
           const on = id === active;
           cloud.material.opacity = id === focusedId ? 0.16 : on ? 0.8 : 0.42;
           cloud.material.emissiveIntensity = on ? 0.55 : 0;
@@ -582,6 +630,7 @@ export function GalaxyView(props: {
         }
         scene.updateMatrixWorld(true);
         const focus = focusedId ? clouds.get(focusedId)?.mesh : undefined;
+        orbitRing.visible = !focus;
         focusCenter.set(0, 0, 0);
         focus?.getWorldPosition(focusCenter);
         cameraTarget.lerp(focusCenter, 1 - Math.exp(-delta * 12));
@@ -589,16 +638,18 @@ export function GalaxyView(props: {
         camera.lookAt(cameraTarget);
         camera.updateMatrixWorld(true);
         traffic.clearRect(0, 0, wrap.clientWidth, wrap.clientHeight);
+        const { linesEnabled, pulsesEnabled } = useSettingsStore.getState();
         if (focus) {
+          const points = new Map<string, Point>();
+          for (const [id, dot] of hosts) {
+            if (dot.parent === focus && groupedHosts.has(id)) points.set(id, project(dot.getWorldPosition(scratch)));
+          }
+          if (linesEnabled) drawFocusedConnections(focus, points);
           traffic.font = '12px ui-monospace, monospace';
           traffic.fillStyle = '#e7eef7';
-          for (const [id, dot] of hosts) {
-            if (dot.parent !== focus || !groupedHosts.has(id)) continue;
-            const point = project(dot.getWorldPosition(scratch));
-            traffic.fillText(id, point.x + 8, point.y - 6);
-          }
+          for (const [id, point] of points) traffic.fillText(id, point.x + 8, point.y - 6);
         }
-        const count = useSettingsStore.getState().pulsesEnabled ? shots.length : 0;
+        const count = pulsesEnabled ? shots.length : 0;
         for (let i = 0; i < Math.max(count, pulses.length); i++) {
           if (i >= count) {
             if (pulses[i]) pulses[i].visible = false;
