@@ -25,14 +25,14 @@ targets that no ThousandEyes test covers, on demand.
 
 The 3D view is implemented: grouping, the distance control, the color scale, zoom
 level-of-detail, and VIBES traffic (Overview byte-identical; in-galaxy and
-cross-galaxy shots both use the shared `drawProjectile`). Two things are open:
+cross-galaxy shots both use the shared `drawProjectile`). Outer-galaxy gating is
+implemented too: by default a galaxy exists only for a network a ThousandEyes test
+targets, and the **Show observed WAN** selector reveals observed targets no test
+covers (`combineGalaxies` in `frontend/src/network/trafficGalaxies.ts`).
 
-1. The live ThousandEyes feed (#50): the `CloudTestRecord` producer and its path
-   into `publishCloudTests` are not built, so `/?preview=1#galaxies` uses example
-   records.
-2. Outer-galaxy gating (#49): the current build groups every observed WAN host
-   automatically. It needs to become ThousandEyes-test-gated by default, with an
-   optional VIBES selector to reveal non-targeted WAN galaxies.
+One thing is open: the live ThousandEyes feed (#50). The `CloudTestRecord`
+producer and its path into `publishCloudTests` are not built, so
+`/?preview=1#galaxies` uses example records.
 
 ## Measurement and route details
 

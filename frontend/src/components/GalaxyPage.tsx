@@ -128,6 +128,7 @@ export const GalaxyPage: React.FC = () => {
   const [snapshot, setSnapshot] = useState(galaxySnapshot);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cameraDistance, setCameraDistance] = useState(46);
+  const [showObservedWan, setShowObservedWan] = useState(false);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('preview') === '1') {
@@ -166,9 +167,11 @@ export const GalaxyPage: React.FC = () => {
   }, [observed, preview]);
 
   const groups = useMemo(() => {
-    const source = preview ? snapshot.groups.filter(group => group.measurement !== null) : combineGalaxies(snapshot.groups, observed.nodes, getGeo);
+    const source = preview
+      ? snapshot.groups.filter(group => group.measurement !== null)
+      : combineGalaxies(snapshot.groups, observed.nodes, getGeo, { showObservedWan });
     return toViewGroups(source, snapshot.measurement);
-  }, [snapshot.groups, snapshot.measurement, observed, preview]);
+  }, [snapshot.groups, snapshot.measurement, observed, preview, showObservedWan]);
   const detail = detailLevel(cameraDistance);
 
   return (
@@ -229,6 +232,16 @@ export const GalaxyPage: React.FC = () => {
             <option value="loss">Loss</option>
           </select>
         </label>
+        {!preview && (
+          <label title="Also show observed WAN targets that no ThousandEyes test covers">
+            <input
+              type="checkbox"
+              checked={showObservedWan}
+              onChange={event => setShowObservedWan(event.target.checked)}
+            />{' '}
+            Show observed WAN
+          </label>
+        )}
         <button type="button" onClick={() => publishCloudTests(EXAMPLE_RECORDS, snapshot.distance, snapshot.measurement)}>
           Load example records
         </button>
@@ -236,11 +249,13 @@ export const GalaxyPage: React.FC = () => {
           Clear
         </button>
         <span>
-          {snapshot.records.length === 0
-            ? groups.length ? 'Showing observed WAN hosts.' : 'No WAN hosts or measurements yet.'
-            : snapshot.records.some(record => record.testId.startsWith('example-'))
-              ? 'Example records. This is not a live ThousandEyes stream.'
-              : 'Measurements loaded.'}
+          {snapshot.records.some(record => record.testId.startsWith('example-'))
+            ? 'Example records. This is not a live ThousandEyes stream.'
+            : snapshot.records.length > 0
+              ? 'Measurements loaded.'
+              : showObservedWan
+                ? groups.length ? 'Showing observed WAN targets.' : 'No WAN hosts yet.'
+                : 'No ThousandEyes targets yet. Enable "Show observed WAN" for observed targets.'}
         </span>
       </div>
     </div>
