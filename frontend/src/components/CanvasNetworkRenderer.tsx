@@ -20,11 +20,7 @@ const SHOTS_GLOBAL = 800;
 // room to zoom in. zoom = 1/WORLD_SCALE with pan (0,0) maps world → viewport 1:1.
 const FIT_ZOOM = 1 / WORLD_SCALE;
 
-// Global exported function or event emitter / store helper so packet ingestion can spawn projectiles
-let globalSpawnProjectile: ((p: Projectile) => void) | null = null;
-export function spawnProjectile(p: Projectile) {
-  globalSpawnProjectile?.(p);
-}
+import { subscribeProjectiles } from './projectiles';
 
 export const CanvasNetworkRenderer: React.FC = React.memo(() => {
   const canvasRef    = useRef<HTMLCanvasElement>(null);
@@ -41,16 +37,13 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
   const { layoutNodes, layoutEdges, tick } = useGraphLayout();
 
   useEffect(() => {
-    globalSpawnProjectile = (p: Projectile) => {
+    return subscribeProjectiles((p: Projectile) => {
       projectilesRef.current = computeProjectiles(projectilesRef.current, [p], SHOTS_PER_EDGE, SHOTS_GLOBAL);
       const activity = edgeActivityRef.current;
       activity.set(p.edgeKey, recordEdgeActivity(
         activity.get(p.edgeKey), p.edgeKey, p.sourceId, p.targetId, p.color, p.duration, p.startTime / 1000,
       ));
-    };
-    return () => {
-      globalSpawnProjectile = null;
-    };
+    });
   }, []);
 
   // Active theme read per-frame via a ref so switching recolors instantly

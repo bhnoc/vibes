@@ -5,7 +5,7 @@ import { logger } from '../utils/logger';
 import { classifyNetworkName, networkIdentityColor } from '../network/networkIdentity';
 import { canonicalizePacketFlow, mergeEndpointNetwork } from './packetFlow';
 import { getInitialNodePosition } from './initialNodePosition';
-import { spawnProjectile } from '../components/CanvasNetworkRenderer';
+import { spawnProjectile } from '../components/projectiles';
 import { serviceToCoreShape, durationToTravelTime, packetService } from '../components/projectiles';
 import { useThemeStore } from '../stores/themeStore';
 

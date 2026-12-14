@@ -2,7 +2,7 @@
 
 ## Goal
 
-On the future Black Hat NOC, each cloud a ThousandEyes test targets is its own group, outside the teams. The group is colored by the chosen measurement, and one laser runs from the local network to that cloud.
+On the future Black Hat NOC, each cloud a ThousandEyes test targets is its own group, outside the teams. The group is colored by the chosen measurement, and VIBES animates observed connections between hosts within and across groups.
 
 ## Objective
 
@@ -26,6 +26,6 @@ The input is one record per test. It has the target address, the target network,
 
 5. **Cut text with camera distance.** Far: the group name. Middle: the name and the chosen measurement. Close: the addresses, the network names, and the BGP path. Drop labels that overlap. The group name stays. Hover or click shows the rest, including the BGP path, at any distance.
 
-6. **Draw one laser per targeted cloud.** The laser starts at the local network and ends on a cloud only when a ThousandEyes test targets that cloud. Far and middle: one laser to the cloud, even when that cloud holds many addresses. Close: one laser per target address. A cloud with no recorded address still gets the one laser to the cloud.
+6. **Render VIBES traffic.** Subscribe to the same directed projectile events as Overview. Each observed connection retains its source, destination and travel time. An OTLP measurement can update membership or color without firing a shot. The measurement-only preview is quiet.
 
-Done when the Clouds view shows three clouds as three groups, raising the distance adds a network to that same group, and switching the measurement from delay to jitter or loss recolors the groups on that scale. A far camera shows names, colors, and one laser per cloud, with no addresses. A close camera shows one laser per target address. The overview map is unchanged. Only clouds a test reaches get a group and a laser.
+Acceptance: with only ThousandEyes measurements, groups appear with the selected blue-to-red scale and zero shots. With one VIBES connection, one shot travels between its actual endpoints, including two hosts inside one cloud. An ASN on a test path alone supplies no host address or connection.

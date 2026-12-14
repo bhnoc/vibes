@@ -2,7 +2,10 @@
 /** @jsx jsx */
 import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import * as THREE from 'three';
-import { beamsFor } from '../network/galaxyBeams';
+import { computeProjectiles, subscribeProjectiles, type Projectile } from './projectiles';
+import { positionTrafficLaser } from './trafficLaser';
+import { getGeo } from '../utils/geoLookup';
+import { useSettingsStore } from '../stores/settingsStore';
 
 // JSX factory for this file. Drops the dev transform's bookkeeping props.
 function jsx(type: React.ElementType, props: Record<string, unknown> | null, ...children: ReactNode[]): JSX.Element {
@@ -219,7 +222,11 @@ export function GalaxyView(props: {
     let onClick: ((event: MouseEvent) => void) | null = null;
     let onWheel: ((event: WheelEvent) => void) | null = null;
 
+    let unsubscribeShots: (() => void) | undefined;
+    const touchListeners = new AbortController();
     const cleanup = () => {
+      unsubscribeShots?.();
+      touchListeners.abort();
       cancelAnimationFrame(frame);
       observer?.disconnect();
       if (onPointerMove) canvas.removeEventListener('pointermove', onPointerMove);
@@ -319,46 +326,38 @@ export function GalaxyView(props: {
         });
       });
 
-      type BeamVisual = {
-        id: string;
-        cloudId: string;
-        address: string | null;
-        line: THREE.Line;
-        pulse: THREE.Mesh;
-      };
-      const beamVisuals: BeamVisual[] = [];
-      const beamEnd = new THREE.Vector3();
-      const pulseGeometry = new THREE.SphereGeometry(0.16, 10, 8);
-      trash.push(pulseGeometry);
+      // ThousandEyes owns group metadata. Only captured VIBES connections fire shots.
+      let shots: Projectile[] = [];
+      unsubscribeShots = subscribeProjectiles(shot => {
+        shots = computeProjectiles(shots, [shot], 24, 800);
+      });
+      const hosts = new Map<string, THREE.Mesh>();
+      const hostMaterial = new THREE.MeshBasicMaterial({ color: '#f4f7fb' });
+      trash.push(hostMaterial);
       for (const cloud of clouds) {
-        const group = currentGroups.find(item => item.id === cloud.id);
-        const color = sphereColor(group ?? {
-          id: cloud.id,
-          label: '',
-          networks: [],
-          addresses: [],
-          measurement: null,
-          measurementName: 'delay',
-          color: null,
-          bgpPaths: [],
-        });
-        const makeBeam = (id: string, address: string | null) => {
-          const geometry = new THREE.BufferGeometry();
-          geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-          const lineMaterial = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 });
-          const pulseMaterial = new THREE.MeshBasicMaterial({ color });
-          trash.push(geometry, lineMaterial, pulseMaterial);
-          const line = new THREE.Line(geometry, lineMaterial);
-          const pulse = new THREE.Mesh(pulseGeometry, pulseMaterial);
-          line.frustumCulled = false;
-          pulse.frustumCulled = false;
-          scene.add(line);
-          scene.add(pulse);
-          beamVisuals.push({ id, cloudId: cloud.id, address, line, pulse });
-        };
-        makeBeam(cloud.id, null);
-        for (const address of group?.addresses ?? []) makeBeam(`${cloud.id}:${address}`, address);
+        for (const dot of cloud.mesh.children) hosts.set(dot.userData.address, dot as THREE.Mesh);
       }
+      const locateHost = (id: string) => {
+        const known = hosts.get(id);
+        if (known) return known;
+        const asn = getGeo(id)?.asn?.replace(/\D/g, '');
+        const group = currentGroups.find(item => asn && item.networks.includes(asn));
+        const parent = clouds.find(cloud => cloud.id === group?.id)?.mesh ?? rig;
+        const dot = new THREE.Mesh(dotGeometry, hostMaterial);
+        let hash = 0;
+        for (const char of id) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+        const angle = hash * 2.399963;
+        dot.position.set(Math.cos(angle), ((hash % 23) - 11) / 12, Math.sin(angle)).multiplyScalar(1.95);
+        parent.add(dot);
+        hosts.set(id, dot);
+        return dot;
+      };
+      const laserGeometry = new THREE.CylinderGeometry(0.055, 0.055, 1, 8);
+      const coreMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+      trash.push(laserGeometry, coreMaterial);
+      const pulses: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>[] = [];
+      const start = new THREE.Vector3();
+      const end = new THREE.Vector3();
 
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
@@ -394,13 +393,29 @@ export function GalaxyView(props: {
       };
       canvas.addEventListener('pointermove', onPointerMove);
       canvas.addEventListener('click', onClick);
-      onWheel = event => {
-        event.preventDefault();
-        const length = camera.position.length();
-        const next = Math.min(90, Math.max(10, length * (event.deltaY > 0 ? 1.08 : 0.92)));
+      const zoom = (factor: number) => {
+        const next = Math.min(90, Math.max(10, camera.position.length() * factor));
         camera.position.setLength(next);
         onCameraDistanceRef.current?.(next);
       };
+      onWheel = event => {
+        event.preventDefault();
+        zoom(event.deltaY > 0 ? 1.08 : 0.92);
+      };
+      let previousSpan = 0;
+      const pinch = (event: TouchEvent) => {
+        if (event.touches.length !== 2) {
+          previousSpan = 0;
+          return;
+        }
+        const [first, second] = [event.touches[0], event.touches[1]];
+        const span = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
+        if (event.type === 'touchmove' && previousSpan && span) zoom(previousSpan / span);
+        previousSpan = span;
+      };
+      for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
+        wrap.addEventListener(type, pinch, { passive: true, signal: touchListeners.signal });
+      }
       canvas.addEventListener('wheel', onWheel, { passive: false });
       onCameraDistanceRef.current?.(camera.position.length());
 
@@ -487,27 +502,29 @@ export function GalaxyView(props: {
         }
         scene.updateMatrixWorld(true);
         camera.updateMatrixWorld(true);
-        const visibleBeams = new Set(beamsFor(groupsRef.current, detailRef.current).map(beam => beam.id));
-        const travel = (performance.now() / 1000) % 1.4 / 1.4;
-        for (const beam of beamVisuals) {
-          const show = visibleBeams.has(beam.id);
-          beam.line.visible = show;
-          beam.pulse.visible = show;
-          if (!show) continue;
-          const cloud = clouds.find(item => item.id === beam.cloudId);
-          if (!cloud) continue;
-          if (beam.address === null) {
-            cloud.mesh.getWorldPosition(beamEnd);
-          } else {
-            const dot = cloud.mesh.children.find(child => child.userData.address === beam.address);
-            if (!dot) continue;
-            dot.getWorldPosition(beamEnd);
+        const now = performance.now();
+        shots = shots.filter(shot => now - shot.startTime < shot.duration * 1000);
+        const count = useSettingsStore.getState().pulsesEnabled ? shots.length : 0;
+        for (let i = 0; i < Math.max(count, pulses.length); i++) {
+          if (i >= count) {
+            pulses[i].visible = false;
+            continue;
           }
-          const positions = beam.line.geometry.getAttribute('position') as THREE.BufferAttribute;
-          positions.setXYZ(0, 0, 0, 0);
-          positions.setXYZ(1, beamEnd.x, beamEnd.y, beamEnd.z);
-          positions.needsUpdate = true;
-          beam.pulse.position.set(beamEnd.x * travel, beamEnd.y * travel, beamEnd.z * travel);
+          const shot = shots[i];
+          if (!pulses[i]) {
+            const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending });
+            trash.push(material);
+            pulses[i] = new THREE.Mesh(laserGeometry, material);
+            const core = new THREE.Mesh(laserGeometry, coreMaterial);
+            core.scale.set(0.42, 1, 0.42);
+            pulses[i].add(core);
+            scene.add(pulses[i]);
+          }
+          locateHost(shot.sourceId).getWorldPosition(start);
+          locateHost(shot.targetId).getWorldPosition(end);
+          const pulse = pulses[i];
+          pulse.material.color.set(shot.color);
+          positionTrafficLaser(pulse, start, end, (now - shot.startTime) / (shot.duration * 1000));
         }
         layoutLabels();
         renderer?.render(scene, camera);
@@ -532,6 +549,7 @@ export function GalaxyView(props: {
         width: '100%',
         height: '100%',
         minHeight: 420,
+        touchAction: 'none',
         overflow: 'hidden',
         background: '#0c1118',
         color: '#e7eef7',

@@ -214,3 +214,13 @@ export function projectilePalette(color: string): ProjectilePalette {
     haloMid: `hsla(${hue}, ${saturation}%, ${haloLight}%, 0.3)`,
   };
 }
+
+// Traffic ingestion owns shot creation. Renderers subscribe to the same event.
+const shotListeners = new Set<(shot: Projectile) => void>();
+export function subscribeProjectiles(listener: (shot: Projectile) => void): () => void {
+  shotListeners.add(listener);
+  return () => { shotListeners.delete(listener); };
+}
+export function spawnProjectile(shot: Projectile): void {
+  for (const listener of shotListeners) listener(shot);
+}

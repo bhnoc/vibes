@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx jsx */
 import React, { useEffect, useState, type ReactNode } from 'react';
+import { spawnProjectile } from './projectiles';
 import { GalaxyView, type GalaxyViewGroup } from './GalaxyView';
 import { detailLevel, type CloudTestRecord, type GalaxyGroup, type Measurement } from '../network/galaxyRules';
 import {
@@ -78,6 +79,16 @@ const EXAMPLE_RECORDS: CloudTestRecord[] = [
   },
 ];
 
+function playExampleConnection() {
+  const startTime = performance.now();
+  spawnProjectile({
+    id: `preview-${startTime}`, edgeKey: '20.112.52.10<->52.95.110.1',
+    sourceId: '52.95.110.1', targetId: '20.112.52.10',
+    color: '#55eeff', shape: 'diamond', radius: 4, duration: 2,
+    startTime, origBytes: 1200, respBytes: 400,
+  });
+}
+
 function toViewGroups(groups: readonly GalaxyGroup[], measurement: Measurement): GalaxyViewGroup[] {
   return groups.map(group => ({
     id: group.id,
@@ -106,7 +117,7 @@ export const GalaxyPage: React.FC = () => {
   }, []);
 
   const detail = detailLevel(cameraDistance);
-  const groups = toViewGroups(snapshot.groups, snapshot.measurement);
+  const groups = toViewGroups(snapshot.groups.filter(group => group.measurement !== null), snapshot.measurement);
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
@@ -126,6 +137,8 @@ export const GalaxyPage: React.FC = () => {
           display: 'flex',
           gap: 8,
           alignItems: 'center',
+          flexWrap: 'wrap',
+          right: 12,
           padding: 8,
           background: 'rgba(12, 17, 24, 0.88)',
           color: '#e8eef6',
@@ -133,6 +146,9 @@ export const GalaxyPage: React.FC = () => {
           font: '13px/1.3 sans-serif',
         }}
       >
+        {snapshot.records === EXAMPLE_RECORDS && (
+          <button type="button" onClick={playExampleConnection}>Demo laser: AWS → Azure</button>
+        )}
         <label>
           Distance{' '}
           <input
@@ -165,7 +181,7 @@ export const GalaxyPage: React.FC = () => {
           Clear
         </button>
         <span>
-          {groups.length === 0
+          {snapshot.records.length === 0
             ? 'No cloud tests loaded.'
             : snapshot.records.some(record => record.testId.startsWith('example-'))
               ? 'Example records. This is not a live ThousandEyes stream.'
