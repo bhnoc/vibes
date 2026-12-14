@@ -24,10 +24,14 @@ function jsx(type: React.ElementType, props: Record<string, unknown> | null, ...
 }
 
 // Example records for the preview button. This is not a live ThousandEyes stream.
+const AWS_HOST = '52.95.110.1';
+const AWS_PEER = '52.95.110.2';
+const AZURE_HOST = '20.112.52.10';
+
 const EXAMPLE_RECORDS: CloudTestRecord[] = [
   {
     testId: 'example-aws',
-    targetAddress: '52.95.110.1',
+    targetAddress: AWS_HOST,
     targetNetwork: '16509',
     targetLabel: 'AWS',
     path: ['64512', '16509'],
@@ -39,8 +43,21 @@ const EXAMPLE_RECORDS: CloudTestRecord[] = [
     bgpMonitor: 'sjc1',
   },
   {
+    testId: 'example-aws-peer',
+    targetAddress: AWS_PEER,
+    targetNetwork: '16509',
+    targetLabel: 'AWS',
+    path: ['16509'],
+    delayMs: null,
+    jitterMs: null,
+    lossPercent: null,
+    bgpPath: null,
+    bgpPrefix: null,
+    bgpMonitor: null,
+  },
+  {
     testId: 'example-azure',
-    targetAddress: '20.112.52.10',
+    targetAddress: AZURE_HOST,
     targetNetwork: '8075',
     targetLabel: 'Azure',
     path: ['8075'],
@@ -79,11 +96,11 @@ const EXAMPLE_RECORDS: CloudTestRecord[] = [
   },
 ];
 
-function playExampleConnection() {
+function playExampleConnection(targetId: string) {
   const startTime = performance.now();
   spawnProjectile({
-    id: `preview-${startTime}`, edgeKey: '20.112.52.10<->52.95.110.1',
-    sourceId: '52.95.110.1', targetId: '20.112.52.10',
+    id: `preview-${startTime}`, edgeKey: [AWS_HOST, targetId].sort().join('<->'),
+    sourceId: AWS_HOST, targetId,
     color: '#55eeff', shape: 'diamond', radius: 4, duration: 2,
     startTime, origBytes: 1200, respBytes: 400,
   });
@@ -147,7 +164,10 @@ export const GalaxyPage: React.FC = () => {
         }}
       >
         {snapshot.records === EXAMPLE_RECORDS && (
-          <button type="button" onClick={playExampleConnection}>Demo laser: AWS → Azure</button>
+          <React.Fragment>
+            <button type="button" onClick={() => playExampleConnection(AZURE_HOST)}>Demo laser: AWS → Azure</button>
+            <button type="button" onClick={() => playExampleConnection(AWS_PEER)}>Demo traffic inside AWS</button>
+          </React.Fragment>
         )}
         <label>
           Distance{' '}

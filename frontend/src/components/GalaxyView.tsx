@@ -2,7 +2,8 @@
 /** @jsx jsx */
 import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import * as THREE from 'three';
-import { computeProjectiles, subscribeProjectiles, type Projectile } from './projectiles';
+import { computeProjectiles, drawProjectile, subscribeProjectiles, type Projectile } from './projectiles';
+import { edgeControlPoint, pointOnEdge } from './edgeFlow';
 import { positionTrafficLaser } from './trafficLaser';
 import { getGeo } from '../utils/geoLookup';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -117,7 +118,7 @@ function addressOffset(index: number, count: number): THREE.Vector3 {
 }
 
 function sceneSignature(groups: readonly GalaxyViewGroup[]): string {
-  return JSON.stringify(groups.map(group => [group.id, sphereColor(group), group.addresses]));
+  return JSON.stringify(groups.map(group => [group.id, group.networks, group.addresses]));
 }
 
 function labelWidth(text: string, kind: string): number {
@@ -191,6 +192,7 @@ export function GalaxyView(props: {
   const { groups, detail, selectedId, onSelect } = props;
   const wrapRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const trafficRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
   const onSelectRef = useRef(onSelect);
   const onCameraDistanceRef = useRef(props.onCameraDistance);
@@ -212,7 +214,9 @@ export function GalaxyView(props: {
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     const labelRoot = labelsRef.current;
-    if (!canvas || !wrap || !labelRoot) return undefined;
+    const trafficCanvas = trafficRef.current;
+    const traffic = trafficCanvas?.getContext('2d');
+    if (!canvas || !wrap || !labelRoot || !trafficCanvas || !traffic) return undefined;
 
     let renderer: THREE.WebGLRenderer | null = null;
     let frame = 0;
@@ -247,7 +251,10 @@ export function GalaxyView(props: {
       const scene = new THREE.Scene();
       scene.background = new THREE.Color('#0c1118');
       const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 400);
-      camera.position.set(0, 22, 40);
+      const cameraOffset = new THREE.Vector3(0, 22, 40);
+      const cameraTarget = new THREE.Vector3();
+      let focusedId: string | null = null;
+      camera.position.copy(cameraOffset);
       camera.lookAt(0, 0, 0);
 
       scene.add(new THREE.AmbientLight('#d5deea', 0.72));
@@ -291,7 +298,7 @@ export function GalaxyView(props: {
       scene.add(new THREE.Points(starGeometry, starMaterial));
 
       const currentGroups = groupsRef.current;
-      const clouds: { id: string; mesh: THREE.Mesh; material: THREE.MeshStandardMaterial }[] = [];
+      const clouds: { id: string; mesh: THREE.Mesh; material: THREE.MeshStandardMaterial; color: string }[] = [];
       const dotGeometry = new THREE.SphereGeometry(0.16, 12, 10);
       trash.push(dotGeometry);
 
@@ -314,7 +321,7 @@ export function GalaxyView(props: {
         mesh.position.set(Math.cos(angle) * RING_RADIUS, 0, Math.sin(angle) * RING_RADIUS);
         mesh.userData.groupId = group.id;
         rig.add(mesh);
-        clouds.push({ id: group.id, mesh, material });
+        clouds.push({ id: group.id, mesh, material, color: sphereColor(group) });
 
         group.addresses.forEach((_, addressIndex) => {
           const dotMaterial = new THREE.MeshBasicMaterial({ color: '#f4f7fb' });
@@ -327,10 +334,6 @@ export function GalaxyView(props: {
       });
 
       // ThousandEyes owns group metadata. Only captured VIBES connections fire shots.
-      let shots: Projectile[] = [];
-      unsubscribeShots = subscribeProjectiles(shot => {
-        shots = computeProjectiles(shots, [shot], 24, 800);
-      });
       const hosts = new Map<string, THREE.Mesh>();
       const hostMaterial = new THREE.MeshBasicMaterial({ color: '#f4f7fb' });
       trash.push(hostMaterial);
@@ -352,6 +355,13 @@ export function GalaxyView(props: {
         hosts.set(id, dot);
         return dot;
       };
+      let shots: Projectile[] = [];
+      unsubscribeShots = subscribeProjectiles(shot => {
+        locateHost(shot.sourceId);
+        locateHost(shot.targetId);
+        shots = computeProjectiles(shots, [shot], 24, 800);
+      });
+
       const laserGeometry = new THREE.CylinderGeometry(0.055, 0.055, 1, 8);
       const coreMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff' });
       trash.push(laserGeometry, coreMaterial);
@@ -394,8 +404,10 @@ export function GalaxyView(props: {
       canvas.addEventListener('pointermove', onPointerMove);
       canvas.addEventListener('click', onClick);
       const zoom = (factor: number) => {
-        const next = Math.min(90, Math.max(10, camera.position.length() * factor));
-        camera.position.setLength(next);
+        const next = Math.min(90, Math.max(5, cameraOffset.length() * factor));
+        if (next >= 18) focusedId = null;
+        else if (factor < 1 && !focusedId) focusedId = selectedIdRef.current;
+        cameraOffset.setLength(next);
         onCameraDistanceRef.current?.(next);
       };
       onWheel = event => {
@@ -417,12 +429,16 @@ export function GalaxyView(props: {
         wrap.addEventListener(type, pinch, { passive: true, signal: touchListeners.signal });
       }
       canvas.addEventListener('wheel', onWheel, { passive: false });
-      onCameraDistanceRef.current?.(camera.position.length());
+      onCameraDistanceRef.current?.(cameraOffset.length());
 
       const resize = () => {
         const width = Math.max(wrap.clientWidth, 1);
         const height = Math.max(wrap.clientHeight, 1);
         renderer?.setSize(width, height, false);
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        trafficCanvas.width = Math.round(width * ratio);
+        trafficCanvas.height = Math.round(height * ratio);
+        traffic.setTransform(ratio, 0, 0, ratio, 0, 0);
         camera.aspect = width / height;
         camera.updateProjectionMatrix();
       };
@@ -466,6 +482,10 @@ export function GalaxyView(props: {
               continue;
             }
             const kind = node.dataset.kind ?? '';
+            if (cloud.id === focusedId && kind !== 'group') {
+              hidden.push(node);
+              continue;
+            }
             const text = node.textContent ?? '';
             const boxWidth = labelWidth(text, kind);
             const x = anchorX - boxWidth / 2;
@@ -488,29 +508,84 @@ export function GalaxyView(props: {
         }
       };
 
+      const focusCenter = new THREE.Vector3();
+      const colors = new Map<string, GalaxyViewGroup>();
+      let previousGroups: GalaxyViewGroup[] | undefined;
+      const project = (point: THREE.Vector3) => {
+        point.project(camera);
+        return {
+          x: (point.x + 1) * wrap.clientWidth / 2,
+          y: (1 - point.y) * wrap.clientHeight / 2,
+        };
+      };
+
       const clock = new THREE.Clock();
       const tick = () => {
         frame = requestAnimationFrame(tick);
         const delta = Math.min(clock.getDelta(), 0.05);
-        rig.rotation.y += delta * 0.18;
+        if (!focusedId) rig.rotation.y += delta * 0.18;
+        if (previousGroups !== groupsRef.current) {
+          previousGroups = groupsRef.current;
+          colors.clear();
+          for (const group of previousGroups) colors.set(group.id, group);
+        }
         const active = selectedIdRef.current;
         for (const cloud of clouds) {
           const on = cloud.id === active;
-          cloud.material.opacity = on ? 0.8 : 0.42;
+          const group = colors.get(cloud.id);
+          const color = group ? sphereColor(group) : NEUTRAL_COLOR;
+          if (cloud.color !== color) {
+            cloud.color = color;
+            cloud.material.color.set(color);
+            cloud.material.emissive.copy(cloud.material.color);
+          }
+          cloud.material.opacity = cloud.id === focusedId ? 0.16 : on ? 0.8 : 0.42;
           cloud.material.emissiveIntensity = on ? 0.55 : 0;
           cloud.mesh.scale.setScalar(on ? 1.08 : 1);
         }
         scene.updateMatrixWorld(true);
+        const focus = clouds.find(cloud => cloud.id === focusedId)?.mesh;
+        focusCenter.set(0, 0, 0);
+        focus?.getWorldPosition(focusCenter);
+        cameraTarget.lerp(focusCenter, 1 - Math.exp(-delta * 12));
+        camera.position.copy(cameraTarget).add(cameraOffset);
+        camera.lookAt(cameraTarget);
         camera.updateMatrixWorld(true);
+        traffic.clearRect(0, 0, wrap.clientWidth, wrap.clientHeight);
+        if (focus) {
+          traffic.font = '12px ui-monospace, monospace';
+          traffic.fillStyle = '#e7eef7';
+          for (const [id, dot] of hosts) {
+            if (dot.parent !== focus) continue;
+            const point = project(dot.getWorldPosition(scratch));
+            traffic.fillText(id, point.x + 8, point.y - 6);
+          }
+        }
         const now = performance.now();
         shots = shots.filter(shot => now - shot.startTime < shot.duration * 1000);
         const count = useSettingsStore.getState().pulsesEnabled ? shots.length : 0;
         for (let i = 0; i < Math.max(count, pulses.length); i++) {
           if (i >= count) {
-            pulses[i].visible = false;
+            if (pulses[i]) pulses[i].visible = false;
             continue;
           }
           const shot = shots[i];
+          const source = locateHost(shot.sourceId);
+          const target = locateHost(shot.targetId);
+          source.getWorldPosition(start);
+          target.getWorldPosition(end);
+          const progress = (now - shot.startTime) / (shot.duration * 1000);
+          if (focus && source.parent === focus && target.parent === focus) {
+            if (pulses[i]) pulses[i].visible = false;
+            if (progress >= 0) {
+              const from = project(start);
+              const to = project(end);
+              const control = edgeControlPoint(shot.sourceId, from, shot.targetId, to);
+              const point = pointOnEdge(from, to, control, progress);
+              drawProjectile(traffic, shot, point.x, point.y, 1);
+            }
+            continue;
+          }
           if (!pulses[i]) {
             const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending });
             trash.push(material);
@@ -520,11 +595,9 @@ export function GalaxyView(props: {
             pulses[i].add(core);
             scene.add(pulses[i]);
           }
-          locateHost(shot.sourceId).getWorldPosition(start);
-          locateHost(shot.targetId).getWorldPosition(end);
           const pulse = pulses[i];
           pulse.material.color.set(shot.color);
-          positionTrafficLaser(pulse, start, end, (now - shot.startTime) / (shot.duration * 1000));
+          positionTrafficLaser(pulse, start, end, progress);
         }
         layoutLabels();
         renderer?.render(scene, camera);
@@ -562,6 +635,7 @@ export function GalaxyView(props: {
       ) : (
         <canvas ref={canvasRef} aria-hidden style={{ display: 'block', width: '100%', height: '100%' }} />
       )}
+      <canvas ref={trafficRef} aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
       <div ref={labelsRef} style={{ position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none' }}>
         {groups.map(group => {
           const items = labelItems(group, detail);

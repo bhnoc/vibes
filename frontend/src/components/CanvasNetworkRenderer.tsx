@@ -8,7 +8,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { formatGeoLabel, getGeo, isExternalIPv4, requestGeo } from '../utils/geoLookup';
 import { networkIdentityColor } from '../network/networkIdentity';
 import { CanvasNodeHover, type CanvasNodeHoverHandle } from './CanvasNodeHover';
-import { Projectile, computeProjectiles, drawCoreShape, projectilePalette } from './projectiles';
+import { Projectile, computeProjectiles, drawProjectile, projectilePalette } from './projectiles';
 import { ambientFlow, edgeControlPoint, edgePhase, pointOnEdge, recordEdgeActivity, type EdgeActivity } from './edgeFlow';
 
 // Shots per edge / on screen. A poller volley is ~100 connections at once, so the
@@ -240,25 +240,7 @@ export const CanvasNetworkRenderer: React.FC = React.memo(() => {
         const shotControl = edgeControlPoint(p.sourceId, srcNode, p.targetId, tgtNode);
         const { x: px, y: py } = pointOnEdge(srcNode, tgtNode, shotControl, progress);
 
-        // Glow halo radius from log1p(orig_bytes + resp_bytes)
-        const totalBytes = p.origBytes + p.respBytes;
-        const haloRadius = Math.max(6, Math.min(24, 3 + Math.log1p(totalBytes) * 1.5)) * px1;
-        const coreRadius = Math.max(2.5, Math.min(7, 2 + Math.log1p(totalBytes) * 0.35)) * px1;
-
-        // Radial gradient halo, lifted so dark infrastructure greys still glow
-        const palette = projectilePalette(p.color);
-        const gradient = ctx.createRadialGradient(px, py, 0, px, py, haloRadius);
-        gradient.addColorStop(0, palette.haloInner);
-        gradient.addColorStop(0.36, palette.haloMid);
-        gradient.addColorStop(1, 'rgba(0,0,0,0)');
-
-        ctx.fillStyle = gradient;
-        ctx.beginPath();
-        ctx.arc(px, py, haloRadius, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Core shape
-        drawCoreShape(ctx, p.shape, px, py, coreRadius, palette.core, palette.core);
+        drawProjectile(ctx, p, px, py, px1);
 
         activeProjectiles.push(p);
       }

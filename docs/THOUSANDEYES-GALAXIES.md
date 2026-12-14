@@ -29,3 +29,12 @@ The input is one record per test. It has the target address, the target network,
 6. **Render VIBES traffic.** Subscribe to the same directed projectile events as Overview. Each observed connection retains its source, destination and travel time. An OTLP measurement can update membership or color without firing a shot. The measurement-only preview is quiet.
 
 Acceptance: with only ThousandEyes measurements, groups appear with the selected blue-to-red scale and zero shots. With one VIBES connection, one shot travels between its actual endpoints, including two hosts inside one cloud. An ASN on a test path alone supplies no host address or connection.
+
+## Verify traffic inside a galaxy
+
+Open `/?preview=1#galaxies`, select AWS, and zoom in until the two AWS host
+addresses are visible. The preview stays quiet until you click **Demo traffic
+inside AWS**. One VIBES projectile should travel from `52.95.110.1` to
+`52.95.110.2`, using the same core shape and glow as Overview. Changing the
+measurement should recolor the group without moving the camera or firing a shot.
+Zoom back out and click **Demo laser: AWS → Azure** to check the cross-galaxy view.
