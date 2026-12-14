@@ -4,6 +4,9 @@ import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode 
 import * as THREE from 'three';
 import { computeProjectiles, drawProjectile, subscribeProjectiles, type Projectile } from './projectiles';
 import { edgeControlPoint, pointOnEdge } from './edgeFlow';
+import { geoAsn, UNKNOWN_WAN_GROUP } from '../network/trafficGalaxies';
+import { getGeo, isExternalIPv4 } from '../utils/geoLookup';
+import { syncGalaxyAngles } from './galaxyRing';
 import { positionTrafficLaser } from './trafficLaser';
 import { useSettingsStore } from '../stores/settingsStore';
 
@@ -301,32 +304,43 @@ export function GalaxyView(props: {
 
       const hosts = new Map<string, THREE.Mesh>();
       const groupedHosts = new Set<string>();
+      const angles = new Map<string, number>();
+      const networks = new Map<string, string>();
       const meshes: THREE.Mesh[] = [];
+      let membershipRevision = 0;
       const locateHost = (id: string) => {
-        const known = hosts.get(id);
-        if (known) return known;
-        const dot = new THREE.Mesh(dotGeometry, hostMaterial);
+        let dot = hosts.get(id);
+        if (dot && (groupedHosts.has(id) || dot.userData.membershipRevision === membershipRevision)) return dot;
+        const asn = geoAsn(getGeo(id));
+        const groupId = asn ? networks.get(asn) : isExternalIPv4(id) ? UNKNOWN_WAN_GROUP : undefined;
+        const parent = (groupId && clouds.get(groupId)?.mesh) || rig;
+        dot ??= new THREE.Mesh(dotGeometry, hostMaterial);
+        dot.userData.membershipRevision = membershipRevision;
+        if (dot.parent === parent) return dot;
         let hash = 0;
         for (const char of id) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
         const angle = hash * 2.399963;
         dot.position.set(Math.cos(angle), ((hash % 23) - 11) / 12, Math.sin(angle)).multiplyScalar(1.95);
-        rig.add(dot);
+        parent.add(dot);
         hosts.set(id, dot);
         return dot;
       };
 
       const syncGroups = (groups: readonly GalaxyViewGroup[]) => {
-        const groupIds = new Set(groups.map(group => group.id));
+        membershipRevision += 1;
+        syncGalaxyAngles(angles, groups.map(group => group.id));
         for (const [id, cloud] of clouds) {
-          if (groupIds.has(id)) continue;
+          if (angles.has(id)) continue;
           cloud.mesh.removeFromParent();
           cloud.material.dispose();
           clouds.delete(id);
         }
 
         groupedHosts.clear();
+        networks.clear();
         meshes.length = 0;
-        groups.forEach((group, index) => {
+        groups.forEach(group => {
+          for (const asn of group.networks) networks.set(asn, group.id);
           const color = sphereColor(group);
           let cloud = clouds.get(group.id);
           if (!cloud) {
@@ -348,15 +362,16 @@ export function GalaxyView(props: {
             cloud.material.color.set(color);
             cloud.material.emissive.copy(cloud.material.color);
           }
-          const angle = (index / groups.length) * Math.PI * 2;
+          const angle = angles.get(group.id) ?? 0;
           const { mesh } = cloud;
           mesh.position.set(Math.cos(angle) * RING_RADIUS, 0, Math.sin(angle) * RING_RADIUS);
           meshes.push(mesh);
           group.addresses.forEach((id, addressIndex) => {
             if (groupedHosts.has(id)) return;
+            const dot = hosts.get(id) ?? new THREE.Mesh(dotGeometry, hostMaterial);
             groupedHosts.add(id);
-            const dot = locateHost(id);
-            mesh.add(dot);
+            hosts.set(id, dot);
+            if (dot.parent !== mesh) mesh.add(dot);
             dot.position.copy(addressOffset(addressIndex, group.addresses.length));
           });
         });
@@ -532,6 +547,18 @@ export function GalaxyView(props: {
           syncGroups(previousGroups);
           if (focusedId && !clouds.has(focusedId)) focusedId = null;
         }
+        const now = performance.now();
+        shots = shots.filter(shot => now - shot.startTime < shot.duration * 1000);
+        const activeHosts = new Set<string>();
+        for (const shot of shots) {
+          activeHosts.add(shot.sourceId);
+          activeHosts.add(shot.targetId);
+        }
+        for (const [id, dot] of hosts) {
+          if (groupedHosts.has(id) || activeHosts.has(id)) continue;
+          dot.removeFromParent();
+          hosts.delete(id);
+        }
         const active = selectedIdRef.current;
         for (const [id, cloud] of clouds) {
           const on = id === active;
@@ -552,22 +579,10 @@ export function GalaxyView(props: {
           traffic.font = '12px ui-monospace, monospace';
           traffic.fillStyle = '#e7eef7';
           for (const [id, dot] of hosts) {
-            if (dot.parent !== focus) continue;
+            if (dot.parent !== focus || !groupedHosts.has(id)) continue;
             const point = project(dot.getWorldPosition(scratch));
             traffic.fillText(id, point.x + 8, point.y - 6);
           }
-        }
-        const now = performance.now();
-        shots = shots.filter(shot => now - shot.startTime < shot.duration * 1000);
-        const activeHosts = new Set<string>();
-        for (const shot of shots) {
-          activeHosts.add(shot.sourceId);
-          activeHosts.add(shot.targetId);
-        }
-        for (const [id, dot] of hosts) {
-          if (groupedHosts.has(id) || activeHosts.has(id)) continue;
-          dot.removeFromParent();
-          hosts.delete(id);
         }
         const count = useSettingsStore.getState().pulsesEnabled ? shots.length : 0;
         for (let i = 0; i < Math.max(count, pulses.length); i++) {

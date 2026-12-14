@@ -29,3 +29,17 @@ describe('combineGalaxies', () => {
     expect(measured.addresses).toEqual(['52.95.110.1']);
   });
 });
+
+it('bounds resolved and unresolved host lists and keeps measured targets first', () => {
+  const targets: GalaxyGroup = {
+    id: '16509', label: 'AWS', networks: ['16509'], addresses: ['52.95.110.254'],
+    measurement: 42, color: '#3388ff', bgpPaths: [],
+  };
+  const awsHosts = Array.from({ length: 100 }, (_, index) => host(`52.95.110.${index + 1}`));
+  const unknownHosts = Array.from({ length: 100 }, (_, index) => host(`8.8.8.${index + 1}`));
+  const groups = combineGalaxies([targets], [...awsHosts, ...unknownHosts],
+    id => id.startsWith('52.') ? aws : null);
+  expect(groups.map(group => group.addresses.length)).toEqual([64, 64]);
+  expect(groups[0].addresses[0]).toBe(targets.addresses[0]);
+  expect(combineGalaxies([], [], () => null)).toEqual([]);
+});

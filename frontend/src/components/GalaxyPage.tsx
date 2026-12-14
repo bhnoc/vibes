@@ -1,7 +1,8 @@
 /** @jsxRuntime classic */
 /** @jsx jsx */
 import React, { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { combineGalaxies } from '../network/trafficGalaxies';
+import { throttle } from 'lodash';
+import { combineGalaxies, isWanHost } from '../network/trafficGalaxies';
 import { useNetworkStore } from '../stores/networkStore';
 import { getGeo, requestGeo, subscribeGeo } from '../utils/geoLookup';
 import { spawnProjectile } from './projectiles';
@@ -123,8 +124,7 @@ function toViewGroups(groups: readonly GalaxyGroup[], measurement: Measurement):
 }
 
 export const GalaxyPage: React.FC = () => {
-  const nodes = useNetworkStore(state => state.nodes);
-  const [geoRevision, setGeoRevision] = useState(0);
+  const [observed, setObserved] = useState(() => ({ nodes: useNetworkStore.getState().nodes }));
   const [snapshot, setSnapshot] = useState(galaxySnapshot);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cameraDistance, setCameraDistance] = useState(46);
@@ -138,21 +138,37 @@ export const GalaxyPage: React.FC = () => {
     return subscribeGalaxyMembership(() => setSnapshot(galaxySnapshot()));
   }, []);
 
-  useEffect(() => subscribeGeo(() => setGeoRevision(revision => revision + 1)), []);
-  useEffect(() => {
-    for (const node of nodes) {
-      const identity = node.networkIdentity;
-      if (identity.kind === 'team') continue;
-      if (identity.kind === 'infrastructure' && identity.category !== 'wan') continue;
-      requestGeo(node.id);
-    }
-  }, [nodes]);
-
   const preview = snapshot.records === EXAMPLE_RECORDS;
+  useEffect(() => {
+    if (preview) return;
+    // The trailing call keeps the latest state flowing during continuous capture.
+    const refresh = throttle(() => {
+      const { nodes } = useNetworkStore.getState();
+      setObserved({ nodes });
+    }, 250);
+    const unsubscribeGeo = subscribeGeo(refresh);
+    const unsubscribeNetwork = useNetworkStore.subscribe((state, previous) => {
+      if (state.nodes !== previous.nodes) refresh();
+    });
+    refresh();
+    return () => {
+      unsubscribeGeo();
+      unsubscribeNetwork();
+      refresh.cancel();
+    };
+  }, [preview]);
+
+  useEffect(() => {
+    if (preview) return;
+    for (const node of observed.nodes) {
+      if (isWanHost(node)) requestGeo(node.id);
+    }
+  }, [observed, preview]);
+
   const groups = useMemo(() => {
-    const source = preview ? snapshot.groups.filter(group => group.measurement !== null) : combineGalaxies(snapshot.groups, nodes, getGeo);
+    const source = preview ? snapshot.groups.filter(group => group.measurement !== null) : combineGalaxies(snapshot.groups, observed.nodes, getGeo);
     return toViewGroups(source, snapshot.measurement);
-  }, [snapshot.groups, snapshot.measurement, nodes, geoRevision, preview]);
+  }, [snapshot.groups, snapshot.measurement, observed, preview]);
   const detail = detailLevel(cameraDistance);
 
   return (

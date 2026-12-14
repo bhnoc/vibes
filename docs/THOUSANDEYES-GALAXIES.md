@@ -47,3 +47,15 @@ inside AWS**. One VIBES projectile should travel from `52.95.110.1` to
 `52.95.110.2`, using the same core shape and glow as Overview. Changing the
 measurement should recolor the group without moving the camera or firing a shot.
 Zoom back out and click **Demo laser: AWS → Azure** to check the cross-galaxy view.
+
+## Live feed behavior
+
+Host membership refreshes at most once every 250 ms during capture. Each galaxy
+lists up to 64 hosts, including the unresolved WAN group. Test targets get
+priority in that list. VIBES events can still display transient endpoints
+outside the host list for the duration of a projectile.
+
+A galaxy keeps its ring position while it is present. When its last observed
+host ages out, the view removes the galaxy unless it still has a telemetry
+record. A host point disappears once it is outside the visible host list and
+has no active projectile.
