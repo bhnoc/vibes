@@ -1,12 +1,18 @@
-# Cloud test groups
+# Galaxies view
 
-## Goal
+Galaxies shows public WAN hosts from the active VIBES feed. It groups known
+hosts by ASN and labels recognized providers such as AWS, Azure, and Google
+Cloud. Public IPv4 hosts without a resolved ASN appear under **WAN · Unknown
+network**. Selecting a galaxy and zooming in reveals individual hosts and
+their directed VIBES traffic. Overview uses the same projectile drawing code.
 
-On the future Black Hat NOC, each cloud a ThousandEyes test targets is its own group, outside the teams. The group is colored by the chosen measurement, and VIBES animates observed connections between hosts within and across groups.
+Telemetry is optional. Any producer can supply normalized
+`CloudTestRecord` values via `publishCloudTests`. The current ThousandEyes
+mapping is documented in [THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md).
+Measurements enrich the groups with color and route details. An exact target
+address or claimed ASN associates observed hosts with its telemetry group.
 
-## Objective
-
-Draw those groups in the Clouds view from the OpenTelemetry records in [THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md). Black Hat always runs cloud tests. The existing overview map, its groups, and its shots stay as they are.
+## Measurement and route details
 
 The input is one record per test. It has the target address, the target network, the path of distinct networks from the agent to that target, delay, jitter, and loss, and the BGP path when the test's BGP layer has sent one. Distance uses the agent path (`network.path.hop.index`, `network.peer.as.number`). The BGP path (`network.as.path`) is the route a monitor sees to the target prefix: monitor on the left, origin on the right. Both stay on the group. Several hops that share an AS number count as one network. An empty agent path means the group stays at distance 0.
 
@@ -14,7 +20,7 @@ The input is one record per test. It has the target address, the target network,
 
 2. **Apply the distance.** Distance counts networks from the target back along the path. 0 is the target network only. Raising it pulls the next networks into this same group. Lowering it lets them out. A network that two groups can both reach joins the closer target. An equal distance stays in the local group. Team machines stay in their team groups.
 
-3. **Draw the 3D view.** The local group is the center. Each cloud group sits outside it. The target addresses are points inside their group.
+3. **Draw the 3D view.** The local group is the center. Galaxies sit outside it. Observed hosts and measured target addresses are points inside their galaxy.
 
 4. **Color the group by the chosen measurement.** The choice is delay, jitter, or loss. Delay is the default. The blend passes through the halfway stop: hue 240 at the low end, hue 120 at halfway, hue 0 at the high end, then stays at 0. No reading for the chosen measurement leaves the ordinary color. Changing the distance does not change the color.
 
@@ -26,9 +32,12 @@ The input is one record per test. It has the target address, the target network,
 
 5. **Cut text with camera distance.** Far: the group name. Middle: the name and the chosen measurement. Close: the addresses, the network names, and the BGP path. Drop labels that overlap. The group name stays. Hover or click shows the rest, including the BGP path, at any distance.
 
-6. **Render VIBES traffic.** Subscribe to the same directed projectile events as Overview. Each observed connection retains its source, destination and travel time. An OTLP measurement can update membership or color without firing a shot. The measurement-only preview is quiet.
+6. **Render VIBES traffic.** Subscribe to the same directed projectile events as Overview. Each observed connection retains its source, destination and travel time. A measurement from any source can update membership or color without firing a shot. The measurement-only preview is quiet.
 
-Acceptance: with only ThousandEyes measurements, groups appear with the selected blue-to-red scale and zero shots. With one VIBES connection, one shot travels between its actual endpoints, including two hosts inside one cloud. An ASN on a test path alone supplies no host address or connection.
+Acceptance: with a VIBES feed and no measurements, public hosts appear in neutral
+galaxies and observed connections animate. A measurement-only update recolors a
+galaxy with zero shots. One VIBES connection sends one shot between its actual
+endpoints, including two hosts within a single galaxy.
 
 ## Verify traffic inside a galaxy
 

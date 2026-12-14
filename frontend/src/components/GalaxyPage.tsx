@@ -1,6 +1,9 @@
 /** @jsxRuntime classic */
 /** @jsx jsx */
-import React, { useEffect, useState, type ReactNode } from 'react';
+import React, { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { combineGalaxies } from '../network/trafficGalaxies';
+import { useNetworkStore } from '../stores/networkStore';
+import { getGeo, requestGeo, subscribeGeo } from '../utils/geoLookup';
 import { spawnProjectile } from './projectiles';
 import { GalaxyView, type GalaxyViewGroup } from './GalaxyView';
 import { detailLevel, type CloudTestRecord, type GalaxyGroup, type Measurement } from '../network/galaxyRules';
@@ -120,6 +123,8 @@ function toViewGroups(groups: readonly GalaxyGroup[], measurement: Measurement):
 }
 
 export const GalaxyPage: React.FC = () => {
+  const nodes = useNetworkStore(state => state.nodes);
+  const [geoRevision, setGeoRevision] = useState(0);
   const [snapshot, setSnapshot] = useState(galaxySnapshot);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cameraDistance, setCameraDistance] = useState(46);
@@ -133,8 +138,22 @@ export const GalaxyPage: React.FC = () => {
     return subscribeGalaxyMembership(() => setSnapshot(galaxySnapshot()));
   }, []);
 
+  useEffect(() => subscribeGeo(() => setGeoRevision(revision => revision + 1)), []);
+  useEffect(() => {
+    for (const node of nodes) {
+      const identity = node.networkIdentity;
+      if (identity.kind === 'team') continue;
+      if (identity.kind === 'infrastructure' && identity.category !== 'wan') continue;
+      requestGeo(node.id);
+    }
+  }, [nodes]);
+
+  const preview = snapshot.records === EXAMPLE_RECORDS;
+  const groups = useMemo(() => {
+    const source = preview ? snapshot.groups.filter(group => group.measurement !== null) : combineGalaxies(snapshot.groups, nodes, getGeo);
+    return toViewGroups(source, snapshot.measurement);
+  }, [snapshot.groups, snapshot.measurement, nodes, geoRevision, preview]);
   const detail = detailLevel(cameraDistance);
-  const groups = toViewGroups(snapshot.groups.filter(group => group.measurement !== null), snapshot.measurement);
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
@@ -163,7 +182,7 @@ export const GalaxyPage: React.FC = () => {
           font: '13px/1.3 sans-serif',
         }}
       >
-        {snapshot.records === EXAMPLE_RECORDS && (
+        {preview && (
           <React.Fragment>
             <button type="button" onClick={() => playExampleConnection(AZURE_HOST)}>Demo laser: AWS → Azure</button>
             <button type="button" onClick={() => playExampleConnection(AWS_PEER)}>Demo traffic inside AWS</button>
@@ -202,10 +221,10 @@ export const GalaxyPage: React.FC = () => {
         </button>
         <span>
           {snapshot.records.length === 0
-            ? 'No cloud tests loaded.'
+            ? groups.length ? 'Showing observed WAN hosts.' : 'No WAN hosts or measurements yet.'
             : snapshot.records.some(record => record.testId.startsWith('example-'))
               ? 'Example records. This is not a live ThousandEyes stream.'
-              : 'Cloud tests loaded.'}
+              : 'Measurements loaded.'}
         </span>
       </div>
     </div>

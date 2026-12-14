@@ -215,7 +215,7 @@ export const NocHeader: React.FC<NocHeaderProps> = ({
             border: currentRoute === 'galaxies' ? 'var(--border-control, 1px solid rgba(255,255,255,0.15))' : '1px solid transparent',
           }}
         >
-          Clouds
+          Galaxies
         </a>
       </nav>
 

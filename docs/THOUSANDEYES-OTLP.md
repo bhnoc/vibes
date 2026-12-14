@@ -1,6 +1,6 @@
 # Feature request: Ingest ThousandEyes OpenTelemetry data model v2
 
-The cloud-test stream for the Clouds view is [THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md). The groups and lasers drawn from that stream are [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md). This page is the earlier request to ingest streams for the service-health card.
+The cloud-test stream for the Galaxies view is [THOUSANDEYES-OTEL.md](THOUSANDEYES-OTEL.md). How measurements enrich the traffic-driven view is documented in [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md). This page is the earlier request to ingest streams for the service-health card.
 
 ## Goal
 

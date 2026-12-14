@@ -6,7 +6,7 @@ The NOC receives each Black Hat cloud test as OpenTelemetry: the target, the pat
 
 ## Objective
 
-Open two v2 streams, metrics and a network-path trace, and turn them into the record the Clouds view reads. How that view uses the record is in [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md). The receiver that accepts the export is in [OTEL-CONNECTOR.md](OTEL-CONNECTOR.md). It stays generic, so a later feature can subscribe without a new receiver.
+Open two v2 streams, metrics and a network-path trace, and turn them into the optional measurement record the Galaxies view reads. How that view uses the record is in [THOUSANDEYES-GALAXIES.md](THOUSANDEYES-GALAXIES.md). The receiver that accepts the export is in [OTEL-CONNECTOR.md](OTEL-CONNECTOR.md). It stays generic, so a later feature can subscribe without a new receiver.
 
 Two credentials are involved, and they are not the same secret.
 

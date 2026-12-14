@@ -176,10 +176,14 @@ function labelFor(targetNetwork: string, records: readonly CloudTestRecord[]): s
   for (const record of records) {
     if (record.targetLabel !== '') return record.targetLabel;
   }
-  if (AWS_ASNS.has(targetNetwork)) return 'AWS';
-  if (AZURE_ASNS.has(targetNetwork)) return 'Azure';
-  if (GOOGLE_CLOUD_ASNS.has(targetNetwork)) return 'Google Cloud';
-  return targetNetwork;
+  return networkLabel(targetNetwork, targetNetwork);
+}
+
+export function networkLabel(asn: string, fallback: string): string {
+  if (AWS_ASNS.has(asn)) return 'AWS';
+  if (AZURE_ASNS.has(asn)) return 'Azure';
+  if (GOOGLE_CLOUD_ASNS.has(asn)) return 'Google Cloud';
+  return fallback;
 }
 
 function distinctAddresses(records: readonly CloudTestRecord[]): string[] {

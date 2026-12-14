@@ -20,7 +20,7 @@ describe('GalaxyPage', () => {
   it('renders the view shell and the empty state', () => {
     clearCloudTests();
     const html = renderToString(<GalaxyPage />);
-    expect(html).toContain('No cloud tests loaded.');
+    expect(html).toContain('No WAN hosts or measurements yet.');
     expect(html).toContain('3D view unavailable');
     expect(html).toContain('Load example records');
   });
