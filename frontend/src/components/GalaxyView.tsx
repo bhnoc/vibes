@@ -7,7 +7,6 @@ import { edgeControlPoint, pointOnEdge } from './edgeFlow';
 import { geoAsn, UNKNOWN_WAN_GROUP } from '../network/trafficGalaxies';
 import { getGeo, isExternalIPv4 } from '../utils/geoLookup';
 import { syncGalaxyAngles } from './galaxyRing';
-import { positionTrafficLaser } from './trafficLaser';
 import { useSettingsStore } from '../stores/settingsStore';
 
 // JSX factory for this file. Drops the dev transform's bookkeeping props.
@@ -382,12 +381,27 @@ export function GalaxyView(props: {
         shots = computeProjectiles(shots, [shot], 24, 800);
       });
 
-      const laserGeometry = new THREE.CylinderGeometry(0.055, 0.055, 1, 8);
-      const coreMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff' });
-      trash.push(laserGeometry, coreMaterial);
-      const pulses: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>[] = [];
+      // Cross-galaxy shots use the original Overview core shape and glow, baked
+      // into a camera-facing billboard. Textures cache by shape and color.
+      const spriteTextures = new Map<string, THREE.CanvasTexture>();
+      const spriteFor = (shot: Projectile): THREE.CanvasTexture => {
+        const key = `${shot.shape}:${shot.color}`;
+        const cached = spriteTextures.get(key);
+        if (cached) return cached;
+        const texCanvas = document.createElement('canvas');
+        texCanvas.width = 64;
+        texCanvas.height = 64;
+        const texCtx = texCanvas.getContext('2d');
+        if (texCtx) drawProjectile(texCtx, { ...shot, origBytes: 1500, respBytes: 500 }, 32, 32, 1);
+        const texture = new THREE.CanvasTexture(texCanvas);
+        trash.push(texture);
+        spriteTextures.set(key, texture);
+        return texture;
+      };
+      const pulses: THREE.Sprite[] = [];
       const start = new THREE.Vector3();
       const end = new THREE.Vector3();
+      const midpoint = new THREE.Vector3();
 
       const raycaster = new THREE.Raycaster();
       const pointer = new THREE.Vector2();
@@ -608,17 +622,22 @@ export function GalaxyView(props: {
             continue;
           }
           if (!pulses[i]) {
-            const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending });
+            const material = new THREE.SpriteMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
             trash.push(material);
-            pulses[i] = new THREE.Mesh(laserGeometry, material);
-            const core = new THREE.Mesh(laserGeometry, coreMaterial);
-            core.scale.set(0.42, 1, 0.42);
-            pulses[i].add(core);
+            pulses[i] = new THREE.Sprite(material);
             scene.add(pulses[i]);
           }
           const pulse = pulses[i];
-          pulse.material.color.set(shot.color);
-          positionTrafficLaser(pulse, start, end, progress);
+          pulse.visible = progress >= 0 && progress <= 1;
+          const material = pulse.material as THREE.SpriteMaterial;
+          const texture = spriteFor(shot);
+          if (material.map !== texture) {
+            material.map = texture;
+            material.needsUpdate = true;
+          }
+          midpoint.lerpVectors(start, end, Math.max(0, Math.min(1, progress)));
+          pulse.position.copy(midpoint);
+          pulse.scale.setScalar(0.8 + Math.log1p(shot.origBytes + shot.respBytes) * 0.12);
         }
         layoutLabels();
         renderer?.render(scene, camera);
