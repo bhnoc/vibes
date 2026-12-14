@@ -161,10 +161,45 @@ Node 24).
 - [ ] Inspect a real pair of batches for the same test and agent. Confirm
   that the API snapshot has the expected target, path, and metric units.
   Check the trace matching window against the test cadence.
+- [x] Confirm a real measurement updates the correct galaxy with zero
+  additional shots. **Verified 2026-12-14** with live tenant data (see below).
 - [ ] In `/#galaxies`, observe a real connection and verify one shot follows
-  its source-to-destination stroke. Then confirm a real measurement updates
-  the correct galaxy with zero additional shots.
+  its source-to-destination stroke. Requires the backend traffic feed, so it
+  runs on a Go host.
 
-Keep [PR #51](https://github.com/bhnoc/vibes/pull/51) on hold until the live
-checks pass. The red-shift proposal is tracked separately in
+## Recorded evidence (2026-12-14, live recolor)
+
+This exercised the real recolor path end to end in the frontend, driven only by
+live ThousandEyes data served at `/api/cloud-tests` and picked up by the
+`GalaxyPage` poll into `publishCloudTests`. No example records were used (the
+control panel read **Measurements loaded.**).
+
+Source tests and the values pulled from the tenant this hour:
+
+| Galaxy | Test | Agent path (distinct ASNs) | Baseline delay | Updated delay |
+| --- | --- | --- | --- | --- |
+| Google Cloud (AS 15169) | `8089164` google.com | Sky UK 5607 → Google 15169 | 7 ms (blue) | 7 ms (unchanged) |
+| Azure (AS 8075) | `8089179` azure.com | Microsoft 8075 | 9 ms (blue) | **262 ms (orange-red)** |
+
+The 262 ms is a real last-hop RTT measured on the Alibaba-London agent for the
+azure.com test, not a synthetic value. On the update only the Azure galaxy
+recolored; Google was unchanged; the status bar showed `PACKETS: 0`,
+`CONNECTIONS: 0`, so no projectile fired. Only the two ThousandEyes-tested
+networks appeared as galaxies, with **Show observed WAN** off (gating held).
+
+Baseline (both targets low latency, blue):
+
+![Galaxies live baseline](images/galaxies-live-baseline.png)
+
+After a live measurement update (Azure recolored to hot, no shot fired):
+
+![Galaxies live recolor](images/galaxies-live-recolor.png)
+
+What remains for a Go host: the two v2 stream configurations into the TLS
+Collector and SQLite, the real batch inspection, and the connection-animation
+gate (one shot on its source-to-destination stroke) from the backend traffic
+feed. The frontend here cannot run that feed.
+
+Keep [PR #51](https://github.com/bhnoc/vibes/pull/51) on hold until the
+remaining live checks pass. The red-shift proposal is tracked separately in
 [GALAXY-REDSHIFT.md](GALAXY-REDSHIFT.md).

@@ -32,7 +32,11 @@ on a camera-facing billboard. Overview retains its existing appearance and
 ambient flow.
 
 The #50 mapper and snapshot delivery work in a local simulation.
-`/?preview=1#galaxies` uses example measurements. See
+`/?preview=1#galaxies` uses example measurements. The live recolor gate is
+verified with real tenant data (a real 262 ms update recolored the Azure galaxy
+with no shot); see
+[the recorded evidence](THOUSANDEYES-OTEL-REFERENCE.md#recorded-evidence-2026-12-14-live-recolor).
+The connection-animation gate and the stream configuration remain, so see
 [the live acceptance checklist](THOUSANDEYES-OTEL-REFERENCE.md#live-acceptance-checklist)
 for the remaining merge criteria.
 
