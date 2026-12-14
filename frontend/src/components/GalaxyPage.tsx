@@ -141,6 +141,34 @@ export const GalaxyPage: React.FC = () => {
 
   const preview = snapshot.records === EXAMPLE_RECORDS;
   useEffect(() => {
+    if (preview || new URLSearchParams(window.location.search).get('preview') === '1') return;
+    const controller = new AbortController();
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        const response = await fetch('/api/cloud-tests', { signal: controller.signal, cache: 'no-store' });
+        if (response.status === 404) return;
+        if (response.ok && response.headers.get('Content-Type')?.includes('application/json')) {
+          const records: CloudTestRecord[] = await response.json();
+          const current = galaxySnapshot();
+          if (!controller.signal.aborted && current.records !== EXAMPLE_RECORDS &&
+              Array.isArray(records) && JSON.stringify(records) !== JSON.stringify(current.records)) {
+            publishCloudTests(records, current.distance, current.measurement);
+          }
+        }
+      } catch {
+        // Keep the last snapshot while the local endpoint is unavailable.
+      }
+      if (!controller.signal.aborted) next = setTimeout(refresh, 5000);
+    };
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(next);
+    };
+  }, [preview]);
+
+  useEffect(() => {
     if (preview) return;
     // The trailing call keeps the latest state flowing during continuous capture.
     const refresh = throttle(() => {

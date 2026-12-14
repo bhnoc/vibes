@@ -141,6 +141,8 @@ func fail(w http.ResponseWriter, httpCode int, code int32, message string) {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:14318", "loopback address for the local Collector exporter")
 	path := flag.String("db", "vibes-telemetry.db", "SQLite telemetry database path")
+	cloudOutput := flag.String("cloud-tests-out", "", "optional normalized cloud test snapshot JSON path")
+	cloudTargets := flag.String("cloud-targets", "", "optional JSON map of test ID to configured target")
 	flag.Parse()
 	host, _, err := net.SplitHostPort(*addr)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
@@ -158,6 +160,16 @@ func main() {
 	conn := otelconn.New()
 	if err := otelconn.Attach(conn); err != nil {
 		log.Fatal(err)
+	}
+	if *cloudOutput != "" {
+		targets, err := configuredCloudTargets(*cloudTargets)
+		if err != nil {
+			log.Fatal(err)
+		}
+		snapshot := &cloudSnapshot{path: *cloudOutput, targets: targets}
+		if _, err := conn.Use("cloud-tests", snapshot.consume); err != nil {
+			log.Fatal(err)
+		}
 	}
 	server := &http.Server{
 		Addr: *addr, Handler: receiver(db, token, conn),

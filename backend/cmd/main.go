@@ -1648,6 +1648,7 @@ func main() {
 	// files (JS/CSS/favicon) are served directly; any other path returns
 	// index.html so client-side routing works.
 	registerServiceHealth()
+	registerCloudTests()
 	http.HandleFunc("/", spaHandler(os.DirFS("public")))
 
 	srv := &http.Server{

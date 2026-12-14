@@ -19,8 +19,8 @@ uses the record). The record shape itself is `CloudTestRecord` in
 The keys below are confirmed against the ThousandEyes for OpenTelemetry API
 specification v7.0.118 (the `v2` metric and attribute enumerations) and the public
 data-model-v2 docs, and the example values come from a live tenant pull of two
-cloud tests on 2026-12-14. The mapper and the stream creation are not built yet
-(tracked in #50); the view that reads the record is implemented (#49, #51).
+cloud tests on 2026-12-14. The local mapper and snapshot delivery are implemented for fixture testing.
+Live stream configuration and acceptance are pending #50.
 
 ## Attribute catalog (confirmed, data model v2)
 
@@ -112,3 +112,25 @@ Label mapping to confirm in `networkLabel()`: 15169 → Google Cloud, 8075 → A
 - [What the BGP numbers mean](https://docs.thousandeyes.com/product-documentation/tests/thousandeyes-metrics-what-do-your-results-mean)
 - [API authentication](https://docs.thousandeyes.com/product-documentation/getting-started/getting-started-with-the-thousandeyes-api)
 - [Create a stream](https://developer.cisco.com/docs/thousandeyes/create-data-stream/)
+
+## Local delivery for #50
+
+Run `otlp-ingest` with `-cloud-tests-out /path/to/cloud-tests.json`. If test
+metadata is available separately, pass `-cloud-targets /path/to/targets.json`
+with a JSON object mapping test IDs to their configured host or URL. This
+preserves the target when DNS fails. Keep these deployment files outside the
+repository.
+
+Start the VIBES backend with `-cloud-tests-file /path/to/cloud-tests.json`
+using the same snapshot path. The ingester writes normalized records
+atomically. The Galaxies page reads them from `/api/cloud-tests` and passes
+them to `publishCloudTests`, preserving the current distance and measurement
+selection. Preview continues to use its example records. Live delivery is
+disabled when the backend runs with capture sources locked down.
+
+For the initial capture, the mapper retains up to 30 minutes of received
+batches, capped at 20,000 decoded records between batches. It matches a trace
+within two minutes of the latest metric for that test and agent. Check this
+window against the actual test interval and the first matched exports. The
+raw OTLP SQLite store remains available for capture inspection. The live
+acceptance check still requires a real connection and a live recolor.
